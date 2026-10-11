@@ -21,12 +21,17 @@ test('install commands are recognised, everything else passes through', () => {
 })
 
 test('each agent gets its own answer format', () => {
-  const risky = { level: 2, text: 'DockFerret checked this install. x: review first' }
+  const risky = { level: 2, text: 'DockFerret checked this install. x: review first', code: 'ab12cd34' }
   assert.equal(respond('claude', risky).hookSpecificOutput.permissionDecision, 'ask')
-  assert.equal(respond('codex', risky).hookSpecificOutput.permissionDecision, 'deny')
-  assert.match(respond('codex', risky).hookSpecificOutput.permissionDecisionReason, /DOCKFERRET_OK=1/)
   assert.equal(respond('cursor', risky).permission, 'ask')
-  assert.equal(respond('gemini', risky).decision, 'deny')
+  const codex = respond('codex', risky), gemini = respond('gemini', risky)
+  assert.equal(codex.hookSpecificOutput.permissionDecision, 'deny')
+  assert.equal(gemini.decision, 'deny')
+  // the override code goes to the user, never to the agent
+  assert.match(codex.systemMessage, /DOCKFERRET_OK=ab12cd34/)
+  assert.match(gemini.systemMessage, /DOCKFERRET_OK=ab12cd34/)
+  assert.doesNotMatch(codex.hookSpecificOutput.permissionDecisionReason, /DOCKFERRET_OK/)
+  assert.doesNotMatch(gemini.reason, /DOCKFERRET_OK/)
   const fine = { level: 0, text: '' }
   assert.deepEqual(respond('claude', fine), {})
   assert.equal(respond('cursor', fine).permission, 'allow')
@@ -47,7 +52,19 @@ test('the hook process answers a risky install and stays out of normal commands'
   assert.equal(hook('cursor', risky).permission, 'ask')
   assert.deepEqual(hook('claude', 'npm test'), {})
   assert.equal(hook('cursor', 'ls').permission, 'allow')
-  assert.deepEqual(hook('claude', `DOCKFERRET_OK=1 ${risky}`), {})
+  // the agent cannot wave an install through on its own
+  assert.equal(hook('claude', `DOCKFERRET_OK=1 ${risky}`).hookSpecificOutput.permissionDecision, 'ask')
+  const code = hook('codex', risky).systemMessage.match(/DOCKFERRET_OK=([a-f0-9]{8})/)[1]
+  assert.equal(hook('codex', `DOCKFERRET_OK=${code} git clone ${skill} ~/.claude/skills/other`).hookSpecificOutput.permissionDecision, 'deny', 'code is tied to the blocked command')
+  assert.deepEqual(hook('codex', `DOCKFERRET_OK=${code} ${risky}`), {})
+  assert.equal(hook('codex', `DOCKFERRET_OK=${code} ${risky}`).hookSpecificOutput.permissionDecision, 'deny', 'code works once')
+})
+
+test('the hook runs from a folder whose path has a space', () => {
+  const dir = join(mkdtempSync(join(tmpdir(), 'df-')), 'with space')
+  installRuntime(dir)
+  const out = execFileSync('node', [join(dir, '.dockferret', 'runtime', 'hook.js'), 'cursor'], { input: JSON.stringify({ command: 'ls' }), encoding: 'utf8' })
+  assert.equal(JSON.parse(out).permission, 'allow')
 })
 
 test('setup merges into existing config, twice without duplicates, and uninstalls only its own entries', () => {

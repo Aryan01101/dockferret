@@ -26,7 +26,8 @@ const TEXT = /\.(md|mdx|txt|js|mjs|cjs|ts|tsx|jsx|py|sh|bash|zsh|rb|go|rs|toml|y
 // JSON is data except where it holds commands an agent will run. Type declarations are generated, not behaviour.
 const COMMAND_JSON = new Set(['.mcp.json', 'mcp.json', 'hooks.json', 'settings.json'])
 const isScanned = name => !name.endsWith('.d.ts') && (TEXT.test(name) || COMMAND_JSON.has(name) || !name.includes('.'))
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.venv', 'venv', '__pycache__'])
+// dist/ and build/ are read: published npm packages usually ship their real code there.
+const SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__'])
 const MAX_FILE = 1_000_000
 const SEVERITY = { high: 3, medium: 2, info: 1 }
 // In docs these are examples, not behaviour. Shell lines in docs still count: skills are instructions an agent follows.
@@ -64,7 +65,7 @@ export function detectKinds(dir, files) {
   return kinds.length ? kinds : ['folder']
 }
 
-export function scanDir(dir) {
+export function scanDir(dir, { registry = false } = {}) {
   const all = walk(dir)
   const files = all.filter(f => f.size <= MAX_FILE && isScanned(f.name)).map(f => f.p)
   const hits = new Map() // rule id -> { ...rule, where: [] }
@@ -75,9 +76,15 @@ export function scanDir(dir) {
   }
 
   const pkg = readJson(join(dir, 'package.json'))
-  for (const s of ['preinstall', 'install', 'postinstall']) {
+  // prepare runs when installed from git or a folder, not from the registry; binding.gyp makes npm build native code on install.
+  for (const s of ['preinstall', 'install', 'postinstall', ...(registry ? [] : ['prepare'])]) {
     if (pkg?.scripts?.[s]) add('install-script', 'high', 'runs code the moment it is installed', `package.json "${s}": ${pkg.scripts[s].slice(0, 80)}`)
   }
+  if (existsSync(join(dir, 'binding.gyp'))) add('install-script', 'high', 'runs code the moment it is installed', 'binding.gyp (native build on install)')
+  // Large files are skipped for speed, so say so: padding a file past the limit must not hide it.
+  for (const f of all) if (f.size > MAX_FILE && isScanned(f.name)) add('unread', 'medium', 'has files too large to check', `${relative(dir, f.p)} (${Math.round(f.size / 1e6)} MB)`)
+  const deps = Object.keys({ ...pkg?.dependencies, ...pkg?.optionalDependencies })
+  if (deps.length) add('deps', 'info', `pulls in ${deps.length} ${deps.length === 1 ? 'dependency' : 'dependencies'} that were not checked`, `package.json: ${deps.slice(0, 5).join(', ')}${deps.length > 5 ? ', …' : ''}`)
 
   for (const f of files) {
     const lines = readFileSync(f, 'utf8').split('\n')
@@ -118,7 +125,7 @@ export function resolveTarget(target) {
   // --ignore-scripts: never run the thing we are checking.
   const file = execFileSync('npm', ['pack', name, '--ignore-scripts', '--silent', '--pack-destination', tmp], { encoding: 'utf8', timeout: 120_000 }).trim().split('\n').pop()
   execFileSync('tar', ['-xzf', join(tmp, file), '-C', tmp], { stdio: 'ignore' })
-  return { dir: join(tmp, 'package'), source: `npm:${name}`, cleanup }
+  return { dir: join(tmp, 'package'), source: `npm:${name}`, registry: true, cleanup }
   } catch (e) {
     cleanup()
     throw new Error(`couldn't fetch ${target}: ${e.message.split('\n')[0]}`)

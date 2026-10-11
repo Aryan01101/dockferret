@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 // One pre-command hook for every agent: spots install commands, checks the target, answers in that agent's format.
 // Stdlib only (via scan.js), so it runs from a plain copy with no node_modules.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { resolveTarget, scanDir } from './scan.js'
 
 const SKILL_DIR = /(^|\/)(\.?claude|\.?codex|\.?cursor|\.?gemini|\.agents?)\/(skills|plugins|extensions)(\/|$)|(^|\/)skills(\/|$)/
-const OK_PREFIX = /(^|\s)DOCKFERRET_OK=1\s/
+// An override needs a one-time code shown only to the user, so the agent cannot wave its own install through.
+const OK_PREFIX = /^\s*DOCKFERRET_OK=([a-f0-9]{8})\s+/
 
 // Pulls what an install command would bring in. Heuristic on purpose: unknown shapes pass through unchecked.
 export function installTargets(command) {
@@ -36,20 +39,41 @@ export function installTargets(command) {
   return [...new Set(targets)].filter(t => !/^dockferret(@|$)/.test(t))
 }
 
-const CACHE = join(process.env.DOCKFERRET_HOME ?? join(homedir(), '.dockferret'), 'cache.json')
+const HOME = process.env.DOCKFERRET_HOME ?? join(homedir(), '.dockferret')
+const CACHE = join(HOME, 'cache.json')
+const APPROVALS = join(HOME, 'approvals.json')
 const DAY = 86_400_000
+const APPROVAL_TTL = 15 * 60_000
+
+const readJson = p => { try { return JSON.parse(readFileSync(p, 'utf8')) } catch { return {} } }
+const writeJson = (p, data) => { try { mkdirSync(HOME, { recursive: true }); writeFileSync(p, JSON.stringify(data), { mode: 0o600 }) } catch {} }
+
+// Remembers a blocked command under a fresh code; the code works once, for that exact command, for 15 minutes.
+export function approvalCode(command) {
+  const code = randomBytes(4).toString('hex')
+  const live = Object.fromEntries(Object.entries(readJson(APPROVALS)).filter(([, a]) => Date.now() - a.at < APPROVAL_TTL))
+  writeJson(APPROVALS, { ...live, [code]: { command: command.trim(), at: Date.now() } })
+  return code
+}
+
+function useApproval(code, command) {
+  const all = readJson(APPROVALS), a = all[code]
+  if (!a || Date.now() - a.at >= APPROVAL_TTL || a.command !== command.trim()) return false
+  delete all[code]
+  writeJson(APPROVALS, all)
+  return true
+}
 
 function check(target) {
-  let cache = {}
-  try { cache = JSON.parse(readFileSync(CACHE, 'utf8')) } catch {}
+  const cache = readJson(CACHE)
   const hit = cache[target]
   if (hit && Date.now() - hit.at < DAY) return hit.r
-  const { dir, cleanup } = resolveTarget(target)
+  const { dir, registry, cleanup } = resolveTarget(target)
   try {
-    const { verdict, findings } = scanDir(dir)
+    const { verdict, findings } = scanDir(dir, { registry })
     const r = { verdict, findings: findings.filter(f => f.severity !== 'info').map(f => `${f.what} (${f.where[0]})`) }
     cache[target] = { at: Date.now(), r }
-    try { mkdirSync(join(CACHE, '..'), { recursive: true }); writeFileSync(CACHE, JSON.stringify(cache)) } catch {}
+    writeJson(CACHE, cache)
     return r
   } finally { cleanup() }
 }
@@ -57,7 +81,8 @@ function check(target) {
 const RANK = { 'low risk': 0, 'check before installing': 1, 'review first': 2 }
 
 export function decide(command) {
-  if (OK_PREFIX.test(` ${command}`)) return { level: 0, text: '' }
+  const ok = command.match(OK_PREFIX)
+  if (ok && useApproval(ok[1], command.slice(ok[0].length))) return { level: 0, text: '' }
   const targets = installTargets(command)
   if (!targets.length) return null
   let level = 0
@@ -75,21 +100,23 @@ export function decide(command) {
 }
 
 // Each agent's own answer format (see its hooks docs). Level 2 stops the command; level 1 lets it run with a note.
+// Codex and Gemini cannot ask, so they deny: the agent gets the findings, only the user-facing message carries the code.
 export function respond(agent, d) {
-  const override = 'If the user has seen these findings and still wants it, re-run the same command prefixed with DOCKFERRET_OK=1.'
+  const toAgent = `${d.text}. Blocked: tell the user, and do not try to get around it.`
+  const toUser = `${d.text}. To install anyway, tell your agent to re-run the same command prefixed with DOCKFERRET_OK=${d.code} (works once, for 15 minutes).`
   if (agent === 'cursor') {
     if (d.level === 2) return { permission: 'ask', user_message: d.text, agent_message: d.text }
     return { permission: 'allow', ...(d.level ? { agent_message: d.text } : {}) }
   }
   if (agent === 'gemini') {
-    if (d.level === 2) return { decision: 'deny', reason: `${d.text}. ${override}`, systemMessage: d.text }
+    if (d.level === 2) return { decision: 'deny', reason: toAgent, systemMessage: toUser }
     return { decision: 'allow', ...(d.level ? { systemMessage: d.text } : {}) }
   }
   const out = { hookEventName: 'PreToolUse' }
   if (agent === 'codex') {
     // Codex parses "ask" but does not support it yet, so a risky install is denied with a way through.
     if (d.level < 2) return d.level ? { systemMessage: d.text } : {}
-    return { hookSpecificOutput: { ...out, permissionDecision: 'deny', permissionDecisionReason: `${d.text}. ${override}` } }
+    return { systemMessage: toUser, hookSpecificOutput: { ...out, permissionDecision: 'deny', permissionDecisionReason: toAgent } }
   }
   // claude
   if (d.level === 2) return { hookSpecificOutput: { ...out, permissionDecision: 'ask', permissionDecisionReason: d.text } }
@@ -104,12 +131,14 @@ async function main() {
   try { e = JSON.parse(input) } catch {}
   const command = e.tool_input?.command ?? e.command ?? ''
   const d = command ? decide(command) : null
+  if (d?.level === 2 && (agent === 'codex' || agent === 'gemini')) d.code = approvalCode(command)
   // Nothing to say: Cursor and Gemini expect an explicit allow, the others take silence.
   const answer = d ? respond(agent, d) : respond(agent, { level: 0, text: '' })
   process.stdout.write(JSON.stringify(answer))
 }
 
 // Never break the agent: on any failure, answer "allow" in its format (Cursor blocks on missing or invalid output).
-if (import.meta.url === `file://${process.argv[1]}`) {
+const isMain = () => { try { return fileURLToPath(import.meta.url) === realpathSync(process.argv[1]) } catch { return false } }
+if (isMain()) {
   main().catch(() => process.stdout.write(JSON.stringify(respond(process.argv[2] ?? 'claude', { level: 0, text: '' }))))
 }

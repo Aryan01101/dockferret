@@ -47,19 +47,20 @@ dockferret setup
 | Cursor | `beforeShellExecution` hook, MCP connector | You get the approval prompt with the findings |
 | Gemini CLI | an extension with a `BeforeTool` hook, MCP connector and the instruction line | Blocked with the findings |
 
-From then on, when your agent runs an install (`npx skills add`, `npm i`/`pnpm add`/`yarn add`/`bun add`, `claude mcp add … npx pkg`, `codex mcp add … npx pkg`, `claude plugin install pkg@npm`, or `git clone` into a skills or plugins folder), the hook checks the target first. Clean installs go through untouched; ordinary commands cost about 30 ms. If you have seen the findings and still want a blocked install, ask the agent to re-run it prefixed with `DOCKFERRET_OK=1`.
+From then on, when your agent runs an install (`npx skills add`, `npm i`/`pnpm add`/`yarn add`/`bun add`, `claude mcp add … npx pkg`, `codex mcp add … npx pkg`, `claude plugin install pkg@npm`, or `git clone` into a skills or plugins folder), the hook checks the target first. Clean installs go through untouched; ordinary commands cost about 30 ms. In Claude Code and Cursor a risky install brings up the approval prompt. Codex and Gemini CLI can't ask, so they block it and show *you* a one-time code: to install anyway, tell the agent to re-run the command prefixed with `DOCKFERRET_OK=<code>`. The code works once, for that exact command, for 15 minutes, and the agent never sees it, so it can't approve its own installs.
 
 For any other MCP client, add a server with command `npx` and args `["-y", "dockferret", "mcp"]`. It exposes two tools, `check` and `run`, and your own agent judges fit against what you are working on, so there is no extra model bill.
 
 ## What the sandbox does
 
-`dockferret run` copies the target to a temporary folder and runs your command under macOS `sandbox-exec`:
+`dockferret run` copies the target to a temporary folder and runs your command under macOS `sandbox-exec`, with a profile that denies everything not listed here:
 
 - **No network**, including DNS, unless you pass `--net`.
-- **No reading your home folder** (keys, browser profiles, other projects). Language runtimes such as `~/.nvm` stay readable.
+- **No reading your home folder** (keys, browser profiles, other projects). Language runtimes such as `~/.nvm`, and folders on your `PATH`, stay readable.
+- **No reaching other apps or system services**: no Apple Events, no opening URLs or apps, no launchd jobs.
 - **Writes only inside the sandbox.** `HOME` and `TMPDIR` point at empty folders in it.
 - **None of your environment variables** except `PATH` and `LANG`, so API keys in your shell never reach the tool.
-- **Processes left running** after the command exits are reported, then stopped.
+- **Processes left running** after the command exits are reported, then stopped, including ones that leave the process group while still holding files in the sandbox.
 
 The report lists blocked network and file access, files created or changed, and the last lines of output.
 
@@ -77,6 +78,10 @@ It recognises Agent Skills (`SKILL.md`, read by 27+ agents), Claude Code plugins
 - Hooks see installs your agent runs, not plugins you install yourself through an agent's own menus.
 - The Claude Code and Codex integrations are tested inside those agents. Cursor and Gemini CLI are tested against their documented hook formats; report anything that behaves differently.
 - The automatic checks run anywhere Node 20+ runs; only `run` needs macOS today.
+- `check` reads the package itself, not the dependencies it pulls in; the report says how many there are. Files over 1 MB are not read and are listed instead.
+- A sandboxed process that leaves its process group, moves out of the sandbox folder and closes every file there can outlive `run` unreported. It stays sandboxed (no network, no home folder, no writes outside).
+- The automatic checks let a command through when the target can't be fetched or checked, so an agent is never stuck.
+- Hooks guard against an agent that is misled, not one set on getting around them: anything with your shell can also edit hook settings or the approval file.
 - It is a second opinion, not a guarantee. Read the evidence lines.
 
 ## License

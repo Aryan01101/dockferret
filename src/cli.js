@@ -33,9 +33,9 @@ try {
   else if (cmd === 'mcp') await (await import('./mcp.js')).serve(version)
   else if (cmd === 'setup') await (await import('./setup.js')).setup({ version, yes: values.yes, uninstall: values.uninstall })
   else if (cmd === 'check' && target) {
-    const { dir, source, cleanup } = resolveTarget(target)
+    const { dir, source, registry, cleanup } = resolveTarget(target)
     try {
-      const r = scanDir(dir)
+      const r = scanDir(dir, { registry })
       console.log(values.json ? JSON.stringify({ target, source, ...r }, null, 2) : formatReport(target, source, r))
       process.exitCode = r.verdict === 'review first' ? 2 : 0
     } finally { cleanup() }

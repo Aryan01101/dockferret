@@ -4,8 +4,9 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
+import { fileURLToPath } from 'node:url'
 
-const SRC = dirname(new URL(import.meta.url).pathname)
+const SRC = dirname(fileURLToPath(import.meta.url)) // .pathname would keep %20 for spaces
 const MARK = '.dockferret/runtime/hook.js'
 const LINE = 'Before installing or recommending any skill, plugin, MCP server or package, check it with dockferret first.'
 const BLOCK = `\n<!-- dockferret -->\n${LINE}\n<!-- /dockferret -->\n`

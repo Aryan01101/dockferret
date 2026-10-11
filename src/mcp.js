@@ -28,8 +28,8 @@ export async function serve(version) {
     annotations: { readOnlyHint: true, openWorldHint: true },
   }, async ({ target }) => {
     try {
-      const { dir, source, cleanup } = resolveTarget(target)
-      try { return text(formatReport(target, source, scanDir(dir))) } finally { cleanup() }
+      const { dir, source, registry, cleanup } = resolveTarget(target)
+      try { return text(formatReport(target, source, scanDir(dir, { registry }))) } finally { cleanup() }
     } catch (e) { return fail(e) }
   })
 
@@ -45,7 +45,8 @@ export async function serve(version) {
       allowNetwork: z.boolean().optional().describe('Allow network access (default false)'),
       timeoutSeconds: z.number().int().min(1).max(600).optional(),
     },
-    annotations: { readOnlyHint: true, openWorldHint: true },
+    // It runs a command, so clients must not auto-approve it as read-only.
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, async ({ target, command, allowNetwork = false, timeoutSeconds = 60 }) => {
     try {
       const { dir, cleanup } = resolveTarget(target)

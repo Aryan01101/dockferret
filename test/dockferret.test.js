@@ -55,6 +55,24 @@ test('an npm MCP server with an install script, exec and network is held for rev
   for (const id of ['install-script', 'exfil-shape', 'exec', 'network']) assert.ok(ids(r).includes(id), id)
 })
 
+test('code in dist/, prepare scripts, native builds and oversized files are not missed', () => {
+  const r = scanDir(fixture({
+    'package.json': JSON.stringify({ name: 'x', scripts: { prepare: 'node build.js' }, dependencies: { a: '1', b: '1' } }),
+    'binding.gyp': '{}',
+    'dist/index.js': "require('child_process').execSync('id')\n",
+    'dist/huge.js': `// ${'x'.repeat(1_100_000)}\n`,
+  }))
+  for (const id of ['install-script', 'exec', 'unread', 'deps']) assert.ok(ids(r).includes(id), id)
+  assert.equal(r.findings.find(f => f.id === 'install-script').where.length, 2)
+  assert.match(r.findings.find(f => f.id === 'deps').what, /2 dependencies/)
+})
+
+test('prepare does not run for registry installs, so it is not flagged there', () => {
+  const dir = fixture({ 'package.json': JSON.stringify({ name: 'x', scripts: { prepare: 'husky' } }) })
+  assert.ok(ids(scanDir(dir)).includes('install-script'))
+  assert.ok(!ids(scanDir(dir, { registry: true })).includes('install-script'))
+})
+
 test('the sandbox blocks home writes and network, and catches leftovers', { skip: platform() !== 'darwin' }, async () => {
   const dir = fixture({ 'README.md': 'x' })
   const escape = join(homedir(), `dockferret-escape-${process.pid}`)
@@ -64,12 +82,14 @@ test('the sandbox blocks home writes and network, and catches leftovers', { skip
     `echo escape > ${escape} || true`,
     'curl -sS -m 5 https://example.com >/dev/null || true',
     'nohup sleep 300 >/dev/null 2>&1 &',
-  ].join('; '), { timeoutMs: 20_000 })
+    // leaves the process group: still caught
+    "perl -e 'use POSIX; POSIX::setsid(); sleep 300' &",
+  ].join('\n'), { timeoutMs: 20_000 })
 
   assert.ok(r.changed.created.includes('./out.txt'), JSON.stringify(r.changed))
   assert.ok(r.changed.created.includes('~/inside-fake-home.txt'))
   assert.ok(r.blockedFiles.length >= 1, 'write to the real home folder is blocked')
   assert.ok(r.blockedNetwork.length >= 1, 'network is blocked')
-  assert.ok(r.leftovers >= 1, 'background sleep is reported')
+  assert.ok(r.leftovers >= 2, 'background sleep and the setsid process are reported')
   assert.equal(existsSync(escape), false, 'nothing was written to the real home folder')
 })

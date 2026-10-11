@@ -2,7 +2,8 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { homedir, platform, tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 // Language runtimes often live in the home folder; they stay readable so `node` or `python` still start.
 const RUNTIME_DIRS = ['.nvm', '.npm', '.bun', '.volta', '.asdf', '.pyenv', '.cargo', '.rustup', '.local/share/fnm', '.local/bin', '.deno']
@@ -11,17 +12,34 @@ const NET_BLOCKED = /ENOTFOUND|ECONNREFUSED|Failed to connect|Could not connect|
 const FS_BLOCKED = /Operation not permitted|EPERM|Permission denied|EACCES|Read-only file system/i
 const q = s => JSON.stringify(s) // sandbox profile strings use the same escaping as JSON
 
+// Runtimes installed somewhere else in the home folder: the PATH folders there, and wherever node itself lives.
+function runtimeReads(home) {
+  const inHome = p => p.startsWith(`${home}/`)
+  const dirs = new Set(RUNTIME_DIRS.map(d => join(home, d)))
+  for (const p of (process.env.PATH ?? '').split(':')) if (inHome(p)) dirs.add(p)
+  try { const node = dirname(dirname(realpathSync(process.execPath))); if (inHome(node)) dirs.add(node) } catch {}
+  return [...dirs].map(d => `(subpath ${q(d)})`).join(' ')
+}
+
+// Deny by default: no talking to other apps or system services (Apple Events, opening URLs, launchd) beyond
+// the few lookups every runtime needs. Later rules win, so the home-folder deny overrides the broad read allow.
 export function profile(root, { network = false } = {}) {
   const home = homedir()
   return [
     '(version 1)',
-    '(allow default)',
-    network ? '' : '(deny network*)',
-    '(deny file-write*)',
-    `(allow file-write* (subpath ${q(root)}) (subpath "/dev"))`,
+    '(deny default)',
+    '(import "bsd.sb")',
+    '(allow process-fork process-exec)',
+    '(allow signal process-info* (target same-sandbox))',
+    '(allow sysctl-read user-preference-read ipc-posix-shm* ipc-posix-sem)',
+    '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.notification_center") (global-name "com.apple.logd") (global-name "com.apple.system.logger"))',
+    network ? '(allow network* system-socket) (allow mach-lookup (global-name "com.apple.dnssd.service") (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent") (global-name "com.apple.SystemConfiguration.configd"))' : '',
+    '(allow file-read*)',
     `(deny file-read* (subpath ${q(home)}))`,
-    `(allow file-read* ${RUNTIME_DIRS.map(d => `(subpath ${q(join(home, d))})`).join(' ')})`,
+    `(allow file-read* ${runtimeReads(home)})`,
     `(allow file-read* (literal ${q(home)}))`, // stat of the home folder itself, needed by many runtimes
+    `(allow file-write* (subpath ${q(root)}) (subpath "/dev"))`,
+    '(allow file-ioctl (subpath "/dev"))',
   ].join('\n')
 }
 
@@ -37,9 +55,13 @@ function snapshot(dir, out = new Map()) {
 
 const pids = () => new Set(execFileSync('ps', ['-axo', 'pid='], { encoding: 'utf8' }).split('\n').map(s => s.trim()).filter(Boolean))
 
-function cwdOf(pid) {
-  try { return execFileSync('lsof', ['-a', '-p', pid, '-d', 'cwd', '-Fn'], { encoding: 'utf8' }).split('\n').find(l => l.startsWith('n'))?.slice(1) } catch { return undefined }
+// Every path a process has open, its working folder and executable included.
+function pathsOf(pid) {
+  try { return execFileSync('lsof', ['-p', pid, '-Fn'], { encoding: 'utf8' }).split('\n').filter(l => l.startsWith('n')).map(l => l.slice(1)) } catch { return [] }
 }
+// ponytail: a process that leaves its group, moves out of the folder and closes every file there is missed
+// (it stays sandboxed: no network, no home folder, no writes outside). Catching it needs a per-run user account.
+const fromSandbox = (pid, root) => pathsOf(pid).some(p => p.startsWith(root))
 
 export async function runSandboxed(srcDir, command, { timeoutMs = 60_000, network = false } = {}) {
   if (platform() !== 'darwin') throw new Error('The sandbox runs on macOS for now. Use `dockferret check` on other systems.')
@@ -61,13 +83,19 @@ export async function runSandboxed(srcDir, command, { timeoutMs = 60_000, networ
   child.stderr.on('data', keep)
   let timedOut = false
   const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, 'SIGKILL') } catch {} }, timeoutMs)
-  const exitCode = await new Promise(res => child.on('close', code => res(code)))
+  // 'exit', not 'close': a process that escaped the group can hold the output pipe open for as long as it likes.
+  const closed = new Promise(res => child.on('close', res))
+  const exitCode = await new Promise(res => child.on('exit', code => res(code)))
   clearTimeout(timer)
 
   // Anything new still running from inside the sandbox outlived the command: report it, then stop it.
-  const leftovers = [...pids()].filter(p => !pidsBefore.has(p) && cwdOf(p)?.startsWith(root))
+  let group = new Set()
+  try { group = new Set(execFileSync('pgrep', ['-g', String(child.pid)], { encoding: 'utf8' }).split('\n').filter(Boolean)) } catch {}
+  const leftovers = [...pids()].filter(p => !pidsBefore.has(p) && Number(p) !== process.pid && (group.has(p) || fromSandbox(p, root)))
   for (const p of leftovers) try { process.kill(Number(p), 'SIGKILL') } catch {}
   try { process.kill(-child.pid, 'SIGKILL') } catch {}
+  await Promise.race([closed, sleep(500)]) // let the last output drain
+  child.stdout.destroy(); child.stderr.destroy()
 
   const after = snapshot(root)
   const changed = { created: [], modified: [], deleted: [] }
