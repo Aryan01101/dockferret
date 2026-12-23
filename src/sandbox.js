@@ -4,7 +4,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync } from 'node:fs'
 import { homedir, platform, tmpdir } from 'node:os'
-import { delimiter, dirname, join, relative, sep } from 'node:path'
+import { delimiter, dirname, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 // Language runtimes often live in the home folder; they stay readable so `node` or `python` still start.
@@ -250,9 +250,10 @@ export async function runSandboxed(srcDir, command, { timeoutMs = 60_000, networ
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dockferret-run-')))
   try {
     // cpSync copies a linked root as a link; bound into the sandbox it would expose the host folder it points at.
-    const st = lstatSync(srcDir)
+    // resolve(): a trailing separator ('evil/') would make lstat follow the link.
+    const src = resolve(srcDir), st = lstatSync(src)
     if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('target folder is a link or not a folder; refusing to run it')
-    cpSync(srcDir, join(root, 'work'), { recursive: true })
+    cpSync(src, join(root, 'work'), { recursive: true })
     mkdirSync(join(root, 'home')); mkdirSync(join(root, 'tmp'))
     const started = Date.now()
     const r = await RUNNERS[backend.name](root, command, { timeoutMs, network, runtime: backend.runtime })
