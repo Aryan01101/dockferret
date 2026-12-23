@@ -111,4 +111,4 @@ It recognises Agent Skills (`SKILL.md`, read by 27+ agents), Claude Code plugins
 
 ## License
 
-MIT
+Apache License 2.0. Copyright 2026 Aryan Adhikari. You can use, change and build on DockFerret, including commercially, as long as you keep the copyright notice and the `NOTICE` file crediting the author. See `LICENSE` and `NOTICE`. Versions up to 0.3.0 were released under MIT.

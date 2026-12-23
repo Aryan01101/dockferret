@@ -1,6 +1,6 @@
 {
   "name": "dockferret",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "description": "Try any agent skill, plugin, MCP server or npm package in a sandbox before it touches your machine",
   "scripts": {
     "test": "node --test"
@@ -14,7 +14,7 @@
     "security"
   ],
   "author": "Aryan Adhikari",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "bin": {
     "dockferret": "src/cli.js"
@@ -23,7 +23,8 @@
     "node": ">=20"
   },
   "files": [
-    "src"
+    "src",
+    "NOTICE"
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

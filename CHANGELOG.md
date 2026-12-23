@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased (1.0.0)
+## 1.0.0 (2026-12-23)
+
+### Licence
+- Now Apache License 2.0 with a `NOTICE` file that must be kept in redistributions and derivative works. Versions up to 0.3.0 stay under MIT.
 
 ### Security
 - Tests and `setup` can no longer reach your real agent config: agent CLIs run with `HOME` and `USERPROFILE` on the target home, without `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, and the tests never start an agent CLI.
