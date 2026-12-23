@@ -1,19 +1,37 @@
 // `dockferret setup`: wires the install hook, the MCP connector and a one-line instruction into each agent found.
-import { execFileSync } from 'node:child_process'
+import { execFileSync, execSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 
 const SRC = dirname(fileURLToPath(import.meta.url)) // .pathname would keep %20 for spaces
-const MARK = '.dockferret/runtime/hook.js'
+const WIN = process.platform === 'win32'
+// Ours whatever the separators: Windows paths, or backslashes doubled by JSON.stringify.
+const ours = s => /\.dockferret[\\/]+runtime[\\/]+hook\.js/.test(String(s))
 const LINE = 'Before installing or recommending any skill, plugin, MCP server or package, check it with dockferret first.'
 const BLOCK = `\n<!-- dockferret -->\n${LINE}\n<!-- /dockferret -->\n`
 
-const has = cmd => { try { execFileSync('which', [cmd], { stdio: 'ignore' }); return true } catch { return false } }
-// Agent CLIs keep their config under HOME, so they act on the same home folder as the files we edit.
-const run = (cmd, args, home) => { try { execFileSync(cmd, args, { stdio: 'ignore', env: { ...process.env, HOME: home } }); return true } catch { return false } }
+// PATH lookup with no subprocess: `which` is missing on Windows and on some minimal Linux images.
+const has = cmd => (process.env.PATH ?? '').split(delimiter).some(d => d && ['', '.exe', '.cmd'].some(x => existsSync(join(d, cmd + x))))
+// Windows: the absolute path from PATH, because cmd.exe would first run a claude.cmd sitting in the current folder.
+const winPath = cmd => isAbsolute(cmd) ? cmd : (process.env.PATH ?? '').split(delimiter).flatMap(d => d ? ['.exe', '.cmd', '.bat'].map(x => join(d, cmd + x)) : []).find(existsSync)
+// Agent CLIs find their config through the home folder, so every home variable points at the one we edit.
+// On Windows most agent CLIs are npm .cmd shims, which start only through cmd.exe. Every argument is quoted there, so
+// & | < > ^ ( ) are plain text; " and % cannot be made safe in cmd.exe, so an argument holding one is refused.
+export function runCli(cmd, args, home, stdio = 'ignore') {
+  const env = { ...process.env, HOME: home, USERPROFILE: home }
+  delete env.CLAUDE_CONFIG_DIR; delete env.CODEX_HOME
+  try {
+    const exe = WIN ? winPath(cmd) : cmd
+    if (!exe) return false
+    if (!WIN || /\.exe$/i.test(exe)) execFileSync(exe, args, { stdio, env })
+    else if ([exe, ...args].some(a => /["%\r\n]/.test(a))) return false
+    else execSync([exe, ...args].map(a => `"${a}"`).join(' '), { stdio, env })
+    return true
+  } catch { return false }
+}
 const readJson = (p, fallback) => { try { return JSON.parse(readFileSync(p, 'utf8')) } catch { return fallback } }
 
 function backup(p) {
@@ -32,19 +50,26 @@ function editText(p, fn) {
 // Claude Code and Codex share this hooks shape; ours is recognised by the runtime path in its command.
 export function withHook(settings, event, entry) {
   const hooks = { ...settings.hooks }
-  hooks[event] = (hooks[event] ?? []).filter(g => !JSON.stringify(g).includes(MARK))
+  hooks[event] = (hooks[event] ?? []).filter(g => !ours(JSON.stringify(g)))
   if (entry) hooks[event].push(entry)
   if (!hooks[event].length) delete hooks[event]
   if (!Object.keys(hooks).length) { const { hooks: _, ...rest } = settings; return rest }
   return { ...settings, hooks }
 }
 
-export function agents(home, version) {
+// `run` starts the agent CLIs; tests pass a recorder so no real CLI ever touches a real profile.
+export function agents(home, version, run = runCli) {
+  const cli = (cmd, args, stdio) => run(cmd, args, home, stdio)
+  const must = (cmd, args, stdio) => { if (!cli(cmd, args, stdio)) throw new Error(`could not run \`${cmd} ${args.slice(0, 2).join(' ')}\``) }
   const runtime = join(home, '.dockferret', 'runtime')
-  const hookCmd = agent => `"${process.execPath}" "${join(runtime, 'hook.js')}" ${agent}`
+  const fwd = p => p.replace(/\\/g, '/') // Node takes forward slashes on Windows, and no shell treats them as escapes
+  const hookCmd = agent => `"${fwd(process.execPath)}" "${fwd(join(runtime, 'hook.js'))}" ${agent}`
   const mcpArgs = ['-y', `dockferret@${version}`, 'mcp']
-  const guiEnv = { PATH: `${dirname(process.execPath)}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin` } // GUI apps lack the shell PATH
-  const shellHook = (agent, extra = {}) => ({ matcher: 'Bash', hooks: [{ type: 'command', command: hookCmd(agent), timeout: 120, ...extra }] })
+  // npx is npx.cmd on Windows, which MCP clients can only start through cmd. Windows GUI apps already get the user PATH.
+  const npx = WIN ? ['cmd', '/c', 'npx'] : ['npx']
+  const launch = WIN ? { command: 'cmd', args: ['/c', 'npx', ...mcpArgs] }
+    : { command: 'npx', args: mcpArgs, env: { PATH: `${dirname(process.execPath)}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin` } } // GUI apps lack the shell PATH
+  const shellHook = (agent, extra = {}) => ({ matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: hookCmd(agent), timeout: 120, ...extra }] })
 
   return [
     {
@@ -54,14 +79,14 @@ export function agents(home, version) {
       install() {
         const p = join(home, '.claude', 'settings.json')
         writeJson(p, withHook(readJson(p, {}), 'PreToolUse', shellHook('claude')))
-        run('claude', ['mcp', 'remove', '--scope', 'user', 'dockferret'], home)
-        run('claude', ['mcp', 'add', '--scope', 'user', 'dockferret', '--', 'npx', ...mcpArgs], home)
         editText(join(home, '.claude', 'CLAUDE.md'), t => t + BLOCK)
+        cli('claude', ['mcp', 'remove', '--scope', 'user', 'dockferret'])
+        must('claude', ['mcp', 'add', '--scope', 'user', 'dockferret', '--', ...npx, ...mcpArgs])
       },
       uninstall() {
         const p = join(home, '.claude', 'settings.json')
         if (existsSync(p)) writeJson(p, withHook(readJson(p, {}), 'PreToolUse', null))
-        run('claude', ['mcp', 'remove', '--scope', 'user', 'dockferret'], home)
+        cli('claude', ['mcp', 'remove', '--scope', 'user', 'dockferret'])
         editText(join(home, '.claude', 'CLAUDE.md'), t => t)
       },
     },
@@ -72,14 +97,14 @@ export function agents(home, version) {
       install() {
         const p = join(home, '.codex', 'hooks.json')
         writeJson(p, withHook(readJson(p, {}), 'PreToolUse', shellHook('codex', { statusMessage: 'DockFerret: checking install' })))
-        run('codex', ['mcp', 'remove', 'dockferret'], home)
-        run('codex', ['mcp', 'add', 'dockferret', '--', 'npx', ...mcpArgs], home)
         editText(join(home, '.codex', 'AGENTS.md'), t => t + BLOCK)
+        cli('codex', ['mcp', 'remove', 'dockferret'])
+        must('codex', ['mcp', 'add', 'dockferret', '--', ...npx, ...mcpArgs])
       },
       uninstall() {
         const p = join(home, '.codex', 'hooks.json')
         if (existsSync(p)) writeJson(p, withHook(readJson(p, {}), 'PreToolUse', null))
-        run('codex', ['mcp', 'remove', 'dockferret'], home)
+        cli('codex', ['mcp', 'remove', 'dockferret'])
         editText(join(home, '.codex', 'AGENTS.md'), t => t)
       },
     },
@@ -90,17 +115,17 @@ export function agents(home, version) {
       install() {
         const h = join(home, '.cursor', 'hooks.json')
         const cfg = readJson(h, { version: 1, hooks: {} })
-        const list = (cfg.hooks?.beforeShellExecution ?? []).filter(x => !String(x.command).includes(MARK))
+        const list = (cfg.hooks?.beforeShellExecution ?? []).filter(x => !ours(x.command))
         writeJson(h, { version: 1, ...cfg, hooks: { ...cfg.hooks, beforeShellExecution: [...list, { command: hookCmd('cursor') }] } })
         const m = join(home, '.cursor', 'mcp.json')
         const mcp = readJson(m, {})
-        writeJson(m, { ...mcp, mcpServers: { ...mcp.mcpServers, dockferret: { command: 'npx', args: mcpArgs, env: guiEnv } } })
+        writeJson(m, { ...mcp, mcpServers: { ...mcp.mcpServers, dockferret: launch } })
       },
       uninstall() {
         const h = join(home, '.cursor', 'hooks.json')
         if (existsSync(h)) {
           const cfg = readJson(h, { version: 1, hooks: {} })
-          cfg.hooks.beforeShellExecution = (cfg.hooks?.beforeShellExecution ?? []).filter(x => !String(x.command).includes(MARK))
+          cfg.hooks = { ...cfg.hooks, beforeShellExecution: (cfg.hooks?.beforeShellExecution ?? []).filter(x => !ours(x.command)) }
           writeJson(h, cfg)
         }
         const m = join(home, '.cursor', 'mcp.json')
@@ -116,16 +141,16 @@ export function agents(home, version) {
         mkdirSync(join(ext, 'hooks'), { recursive: true })
         writeFileSync(join(ext, 'gemini-extension.json'), JSON.stringify({
           name: 'dockferret', version, contextFileName: 'GEMINI.md',
-          mcpServers: { dockferret: { command: 'npx', args: mcpArgs, env: guiEnv } },
+          mcpServers: { dockferret: launch },
         }, null, 2))
         writeFileSync(join(ext, 'hooks', 'hooks.json'), JSON.stringify({
           hooks: { BeforeTool: [{ matcher: 'run_shell_command', hooks: [{ name: 'dockferret', type: 'command', command: hookCmd('gemini') }] }] },
         }, null, 2))
         writeFileSync(join(ext, 'GEMINI.md'), `${LINE}\n`)
-        run('gemini', ['extensions', 'uninstall', 'dockferret'], home)
-        execFileSync('gemini', ['extensions', 'install', ext], { stdio: 'inherit', env: { ...process.env, HOME: home } })
+        cli('gemini', ['extensions', 'uninstall', 'dockferret'])
+        must('gemini', ['extensions', 'install', ext], 'inherit')
       },
-      uninstall() { run('gemini', ['extensions', 'uninstall', 'dockferret'], home) },
+      uninstall() { cli('gemini', ['extensions', 'uninstall', 'dockferret']) },
     },
   ]
 }

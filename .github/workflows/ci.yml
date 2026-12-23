@@ -1,0 +1,41 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [20, 22]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --ignore-scripts
+      - run: node --test
+      - run: npm audit --omit=dev --audit-level=high
+  # The bubblewrap and Docker end-to-end tests skip on the default runners. Ubuntu 22.04 still allows unprivileged
+  # user namespaces, and DOCKFERRET_SANDBOX_TESTS=1 makes a missing backend fail instead of skip.
+  sandbox:
+    runs-on: ubuntu-22.04
+    env:
+      DOCKFERRET_SANDBOX_TESTS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: docker pull node:lts-slim
+      - run: npm ci --ignore-scripts
+      - run: node --test test/sandbox.test.js

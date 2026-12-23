@@ -9,34 +9,98 @@ import { fileURLToPath } from 'node:url'
 
 import { resolveTarget, scanDir } from './scan.js'
 
-const SKILL_DIR = /(^|\/)(\.?claude|\.?codex|\.?cursor|\.?gemini|\.agents?)\/(skills|plugins|extensions)(\/|$)|(^|\/)skills(\/|$)/
+const SKILL_DIR = /(^|\/)(\.?claude|\.?codex|\.?cursor|\.?gemini|\.agents?)\/(skills|plugins|extensions|commands|agents|hooks)(\/|$)|(^|\/)skills(\/|$)/
 // An override needs a one-time code shown only to the user, so the agent cannot wave its own install through.
-const OK_PREFIX = /^\s*DOCKFERRET_OK=([a-f0-9]{8})\s+/
+// Accepted as a bash-style prefix, or as a trailing comment, which also works in PowerShell.
+const OK = /^\s*DOCKFERRET_OK=([a-f0-9]{8})\s+|\s+#\s*DOCKFERRET_OK=([a-f0-9]{8})\s*$/
+// Targets we cannot check yet; decide() reports them instead of letting them pass quietly.
+const UNCHECKED = /^(pypi|plugin|registry):/
+
+const unquote = x => x.replace(/^[("'`]+|[)"'`]+$/g, '')
+const slash = x => x.replace(/\\/g, '/')
+// positional words, skipping flags and the values of flags that take one
+const positional = (w, takes) => w.filter((x, i) => !x.startsWith('-') && !takes?.test(w[i - 1] ?? ''))
+const GIT_VALUE = /^(-b|--branch|--depth|-o|--origin|-c|--config|--reference|-j|--jobs|--filter|--template|-u|--upload-pack|--separate-git-dir|--shallow-since|--shallow-exclude)$/
+const NPM_VALUE = /^(--registry|--userconfig|--prefix|-w|--workspace|--tag|--cache|-C|--dir|--filter)$/
+// sudo/doas/env flags that take a value: `sudo -u root npm i x` must not read `root` as the command
+const WRAP_VALUE = /^(-[ugCDhpRrTtU]|--(user|group|chdir|unset|host|prompt|role|type|other-user|close-from|command-timeout))$/
+const PIP_VALUE = /^(-r|--requirement|-c|--constraint|-e|--editable|-i|--index-url|--extra-index-url|-t|--target|--python)$/
+
+function fromWords(w, out, cwd = '') {
+  w = w.map(unquote).filter(Boolean)
+  const cut = w.findIndex(x => /^(\d*[<>]|#)/.test(x))
+  if (cut !== -1) w = w.slice(0, cut)
+  // peel wrappers that run the real command: env prefixes, sudo/env, cmd /c, sh|bash|pwsh -c
+  for (;;) {
+    while (/^[A-Za-z_]\w*=/.test(w[0])) w.shift()
+    if (w[0]) w[0] = w[0].replace(/^.*[\\/]/, '').replace(/\.(cmd|exe|ps1)$/i, '').toLowerCase()
+    if (/^(sudo|doas|env|command|exec|nohup|time)$/.test(w[0])) {
+      const takes = /^(sudo|doas|env)$/.test(w.shift())
+      while (w[0]?.startsWith('-')) if (WRAP_VALUE.test(w.shift()) && takes) w.shift()
+      continue
+    }
+    if (w[0] === 'cmd' && /^\/[ck]$/i.test(w[1])) { w.splice(0, 2); continue }
+    const c = /^((ba|z|da)?sh|pwsh|powershell)$/.test(w[0]) ? w.findIndex(x => /^-(c|command)$/i.test(x)) : -1
+    if (c !== -1) { w = w.slice(c + 1); continue }
+    break
+  }
+  const [a, b, c] = w
+  // package runners: npx/bunx/pnpx X, npm exec|x X, pnpm|yarn dlx X
+  const run = /^(npx|bunx|pnpx)$/.test(a) ? 1 : (a === 'npm' && /^(exec|x)$/.test(b)) || (/^(pnpm|yarn)$/.test(a) && b === 'dlx') ? 2 : 0
+  if (run) {
+    const rest = w.slice(run), pkg = positional(rest, /^(-p|--package)$/)[0]
+    // -p/--package names what gets installed; the word after it is only the binary to run
+    const pkgs = rest.flatMap((x, i) => /^(-p|--package)$/.test(x) ? [rest[i + 1]] : x.startsWith('--package=') ? [x.slice(10)] : []).filter(Boolean)
+    if (/^skills(@|$)/.test(pkg ?? '') && rest.includes('add')) {
+      const t = positional(rest.slice(rest.indexOf('add') + 1))[0]
+      if (t) out.push(/^[\w.-]+\/[\w.-]+$/.test(t) ? `github.com/${t}` : t)
+    } else if (pkgs.length) out.push(...pkgs)
+    else if (pkg) out.push(pkg)
+  } else if (/^(npm|pnpm|yarn|bun)$/.test(a) && /^(i|install|add)$/.test(b)) {
+    const rest = w.slice(2)
+    out.push(...positional(rest, NPM_VALUE).filter(x => !/^(\.{0,2}[\\/]|[A-Za-z]:[\\/]|~)/.test(x)))
+    const reg = rest.findIndex(x => /^--(registry|userconfig|@[^=]+:registry)/.test(x))
+    if (reg !== -1) out.push(`registry:${rest[reg].includes('=') ? rest[reg].split('=')[1] : rest[reg + 1]}`)
+  } else if (/^(uvx|pipx)$/.test(a) || (/^pip3?$/.test(a) && b === 'install') || (a === 'uv' && /^(tool|pip)$/.test(b) && /^(install|run)$/.test(c))
+    || (/^python3?$/.test(a) && b === '-m' && /^pip3?$/.test(c))) {
+    const rest = w.slice(a === 'uvx' ? 1 : a === 'pipx' || /^pip/.test(a) ? 2 : a === 'uv' ? 3 : 4)
+    out.push(...positional(rest, PIP_VALUE).filter(x => !/[\\/]/.test(x)).slice(0, a === 'uvx' || b === 'run' || c === 'run' ? 1 : undefined).map(x => `pypi:${x}`))
+  } else if ((a === 'claude' || a === 'codex') && b === 'mcp' && c === 'add') {
+    const at = w.indexOf('--') + 1 || w.findIndex(x => /^(npx|bunx|pnpx|npm|pnpm|yarn|uvx|pipx|cmd)$/.test(x))
+    if (at > 0) fromWords(w.slice(at), out)
+  } else if (a === 'claude' && b === 'plugin' && /^(install|i)$/.test(c)) {
+    const p = positional(w.slice(3))[0]
+    if (p?.endsWith('@npm')) out.push(p.slice(0, -4))
+    else if (p) out.push(`plugin:${p}`)
+  } else if (a === 'claude' && b === 'plugin' && c === 'marketplace' && w[3] === 'add') {
+    const m = positional(w.slice(4))[0]
+    if (m) out.push(/^[\w.-]+\/[\w.-]+$/.test(m) ? `github.com/${m}` : m)
+  } else if (a === 'gemini' && b === 'extensions' && c === 'install') {
+    const e = positional(w.slice(3))[0]
+    if (e) out.push(e)
+  } else if (a === 'git') {
+    const at = w.indexOf('clone'), dir = w[w.indexOf('-C') + 1]
+    if (at === -1) return
+    const [url, dest = ''] = positional(w.slice(at + 1), GIT_VALUE)
+    const where = slash([cwd, w.indexOf('-C') !== -1 ? dir : '', dest].filter(Boolean).join('/'))
+    if (url && (SKILL_DIR.test(where) || SKILL_DIR.test(slash(url)))) out.push(url)
+  }
+}
 
 // Pulls what an install command would bring in. Heuristic on purpose: unknown shapes pass through unchecked.
 export function installTargets(command) {
   const targets = []
-  for (const part of command.split(/&&|\|\||;|\n/)) {
-    const w = part.trim().split(/\s+/).filter(Boolean).filter(x => !/^[A-Z_]+=/.test(x))
-    const args = (from) => w.slice(from).filter(x => !x.startsWith('-'))
-    const npmLike = /^(npm|pnpm|yarn|bun)$/.test(w[0])
-    if (npmLike && /^(i|install|add)$/.test(w[1])) targets.push(...args(2).filter(x => !/^\.{0,2}\//.test(x)))
-    else if ((w[0] === 'npx' || w[0] === 'bunx') && w.includes('skills') && w.includes('add')) {
-      const t = args(w.indexOf('add') + 1)[0]
-      if (t) targets.push(/^[\w.-]+\/[\w.-]+$/.test(t) ? `github.com/${t}` : t)
-    } else if ((w[0] === 'claude' || w[0] === 'codex') && w[1] === 'mcp' && w[2] === 'add') {
-      const npx = w.findIndex(x => x === 'npx' || x === 'bunx')
-      if (npx !== -1) { const pkg = args(npx + 1)[0]; if (pkg) targets.push(pkg) }
-    } else if (w[0] === 'claude' && w[1] === 'plugin' && /^(install|i)$/.test(w[2])) {
-      const p = args(3)[0]
-      if (p?.endsWith('@npm')) targets.push(p.slice(0, -4))
-    } else if (w[0] === 'git' && w[1] === 'clone') {
-      const [url, dest = ''] = args(2)
-      if (url && (SKILL_DIR.test(dest) || SKILL_DIR.test(url))) targets.push(url)
-    }
+  let cwd = ''
+  for (const part of command.split(/[;|&\n]+/)) {
+    const raw = part.trim().split(/\s+/)
+    const w = raw.map(unquote)
+    if (/^(cd|pushd|set-location|sl)$/i.test(w[0])) { cwd = w[1] ?? ''; continue }
+    const json = /\bmcp\s+add-json\b/.test(part) && part.match(/\{.*\}/s)
+    if (json) { try { const j = JSON.parse(json[0]); fromWords([j.command, ...(j.args ?? [])].map(String), targets) } catch {} continue }
+    fromWords(raw, targets, cwd)
   }
-  // dockferret checking itself would be a loop of no value
-  return [...new Set(targets)].filter(t => !/^dockferret(@|$)/.test(t))
+  // dockferret checking itself would be a loop of no value; aliases like dockferret@npm:x are still checked
+  return [...new Set(targets)].filter(t => !/^dockferret(@[\w.^~<>=*-]+)?$/.test(t))
 }
 
 const HOME = process.env.DOCKFERRET_HOME ?? join(homedir(), '.dockferret')
@@ -65,6 +129,7 @@ function useApproval(code, command) {
 }
 
 function check(target) {
+  if (UNCHECKED.test(target)) throw new Error(target.startsWith('pypi:') ? 'Python packages are not checked yet' : 'not checked yet')
   const cache = readJson(CACHE)
   const hit = cache[target]
   if (hit && Date.now() - hit.at < DAY) return hit.r
@@ -81,8 +146,8 @@ function check(target) {
 const RANK = { 'low risk': 0, 'check before installing': 1, 'review first': 2 }
 
 export function decide(command) {
-  const ok = command.match(OK_PREFIX)
-  if (ok && useApproval(ok[1], command.slice(ok[0].length))) return { level: 0, text: '' }
+  const ok = command.match(OK)
+  if (ok && useApproval(ok[1] ?? ok[2], command.slice(0, ok.index) + command.slice(ok.index + ok[0].length))) return { level: 0, text: '' }
   const targets = installTargets(command)
   if (!targets.length) return null
   let level = 0
@@ -93,6 +158,7 @@ export function decide(command) {
       level = Math.max(level, RANK[r.verdict])
       lines.push(`${t}: ${r.verdict}${r.findings.length ? ` — ${r.findings.slice(0, 4).join('; ')}` : ''}`)
     } catch (e) {
+      level = Math.max(level, 1) // never pass silently: the agent and user at least see the note
       lines.push(`${t}: could not be checked (${e.message.split('\n')[0].slice(0, 100)})`)
     }
   }
@@ -103,7 +169,7 @@ export function decide(command) {
 // Codex and Gemini cannot ask, so they deny: the agent gets the findings, only the user-facing message carries the code.
 export function respond(agent, d) {
   const toAgent = `${d.text}. Blocked: tell the user, and do not try to get around it.`
-  const toUser = `${d.text}. To install anyway, tell your agent to re-run the same command prefixed with DOCKFERRET_OK=${d.code} (works once, for 15 minutes).`
+  const toUser = `${d.text}. To install anyway, tell your agent to re-run the same command with  # DOCKFERRET_OK=${d.code}  added at the end (works once, for 15 minutes).`
   if (agent === 'cursor') {
     if (d.level === 2) return { permission: 'ask', user_message: d.text, agent_message: d.text }
     return { permission: 'allow', ...(d.level ? { agent_message: d.text } : {}) }
