@@ -1,8 +1,8 @@
 // Static check: what an agent skill, plugin, MCP server or npm package can do, with file:line evidence.
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, relative } from 'node:path'
+import { basename, dirname, join, relative, sep } from 'node:path'
 
 // [id, severity, what it means for you, pattern, MITRE ATT&CK (or ATLAS) ids]. Checked line by line.
 // Every open-ended quantifier is bounded ({0,N}) so a crafted 1 MB line cannot stall the scan.
@@ -190,6 +190,13 @@ function npm(args, opts) {
 }
 
 // Turns "./dir", a GitHub URL or an npm package name into a local folder.
+// A fetched sub folder may be a link (or use '..') pointing back at the host; refuse anything outside the download.
+export function within(base, dir) {
+  const real = realpathSync(dir), root = realpathSync(base)
+  if (real !== root && !real.startsWith(root + sep)) throw new Error('target points outside the downloaded folder')
+  return dir
+}
+
 export function resolveTarget(target) {
   if (existsSync(target)) return { dir: target, source: 'local folder', cleanup() {} }
   // A leading '-' would reach npm as an option.
@@ -204,7 +211,7 @@ export function resolveTarget(target) {
     const [, , repo, , , branch, sub] = gh
     const args = ['clone', '--depth', '1', ...(branch ? ['--branch', branch] : []), `https://github.com/${repo}.git`, join(tmp, 'repo')]
     execFileSync('git', args, { stdio: 'ignore', timeout: 120_000 })
-    return { dir: join(tmp, 'repo', sub ?? ''), source: `github.com/${repo}`, cleanup }
+    return { dir: within(join(tmp, 'repo'), join(tmp, 'repo', sub ?? '')), source: `github.com/${repo}`, cleanup }
   }
   const name = target.replace(/^npm:/, '')
   // --ignore-scripts: never run the thing we are checking.

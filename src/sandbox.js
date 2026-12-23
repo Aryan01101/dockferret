@@ -249,6 +249,9 @@ export async function runSandboxed(srcDir, command, { timeoutMs = 60_000, networ
   backend ??= pickBackend()
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dockferret-run-')))
   try {
+    // cpSync copies a linked root as a link; bound into the sandbox it would expose the host folder it points at.
+    const st = lstatSync(srcDir)
+    if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('target folder is a link or not a folder; refusing to run it')
     cpSync(srcDir, join(root, 'work'), { recursive: true })
     mkdirSync(join(root, 'home')); mkdirSync(join(root, 'tmp'))
     const started = Date.now()

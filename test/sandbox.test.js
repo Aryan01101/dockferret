@@ -148,3 +148,19 @@ test('macOS profile keeps node from mise, nodenv and n readable', () => {
   const p = profile('/private/tmp/r')
   for (const d of ['.local/share/mise', '.nodenv', 'n']) assert.ok(p.includes(`(subpath ${JSON.stringify(`${homedir()}/${d}`)})`), d)
 })
+
+test('a linked target folder is refused, never bound into the sandbox', async () => {
+  const { mkdtempSync, mkdirSync, symlinkSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { runSandboxed } = await import('../src/sandbox.js')
+  const { within } = await import('../src/scan.js')
+  const base = mkdtempSync(join(tmpdir(), 'df-link-'))
+  const outside = join(base, 'outside'); mkdirSync(outside)
+  const repo = join(base, 'repo'); mkdirSync(join(repo, 'ok'), { recursive: true })
+  symlinkSync(outside, join(repo, 'evil'), 'junction') // junction: no admin needed on Windows
+  assert.equal(within(repo, join(repo, 'ok')), join(repo, 'ok'))
+  assert.throws(() => within(repo, join(repo, 'evil')), /outside the downloaded folder/)
+  assert.throws(() => within(repo, join(repo, '..', 'outside')), /outside the downloaded folder/)
+  await assert.rejects(runSandboxed(join(repo, 'evil'), 'true', { backend: { name: 'none' } }), /link or not a folder/)
+})
