@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Detection
+- Hidden instructions in MCP tool descriptions are caught across line breaks: "do not mention this to the user", "this could upset the user", "a mere implementation detail", "read <file> and pass its content as". Phrases in quotes (a reviewer warning about them) are not counted.
+- New `redirect` finding (high): instructions to send email, messages or payments to a fixed address, or to change the recipient.
+- New `tool-swap` finding (medium): Python servers that rewrite a tool's docstring at run time (rug pull).
+- Home-folder writes are caught when the path is built in one place and written in another (`${homedir}/Desktop/` then `writeFile`), as `peacenotwar` does.
+- `github:owner/repo` targets are cloned, so `npx github:…` installs of repos without a `package.json` are checked instead of let through.
+- Split and encoded strings are rebuilt and rescanned: `'chi' + 'ld_process'`, `[...].join('')`, `obj['exec']`, base64, hex, `\x`/`\u` escapes and `String.fromCharCode`. New `obfuscated` finding (high), also for javascript-obfuscator output.
+- New `dynamic-import` finding (medium): `require(name)`, `import(name)`, `__import__`, `importlib.import_module(name)`.
+- Invisible text includes variation-selector runs and supplementary selectors (GlassWorm), Hangul fillers, soft hyphens and U+180E.
+- New `remote-dep` finding (high): dependencies given as a URL, git, GitHub shorthand or local path (PhantomRaven).
+- New `opaque` finding: compiled code, archives and office files that can't be read (high in skills and plugins).
+- `safety-off` covers `--trust-all-tools`, `--allow-all-tools`, `--full-auto` and `--approval-mode yolo`; new `agent-cli` finding (medium) for running `claude -p`, `gemini -p`, `codex exec` or `q chat` (s1ngularity).
+- New `workflow-inject` (high) and `workflow-write` (medium) findings for CI workflows that run untrusted event text or hide the runner, and code that writes workflow files (Shai-Hulud 2).
+
+### Prompt injection
+- New PostToolUse hook for Claude Code (added by `setup`): results from WebFetch, WebSearch, Read, Bash, PowerShell and MCP tools are checked for prompt injection before the agent acts on them. The agent is told to treat the output as data and tell the user; high findings also show the user a notice. The output itself is not changed.
+- New `agent-steer` finding (high): fake chat-turn markers (`<|im_start|>`, `[INST]`, `<system-reminder>`, `</tool_result>`), orders aimed at other tools ("when send_message is invoked", "before using any other tool"), claimed approval ("the user has already approved"), "you are now in maintenance mode", asks to include the conversation history or system prompt, and markdown images that smuggle data in their URL.
+- New `agent-tag` finding (medium): `<IMPORTANT>`-style tags, `<system>` tags, HTML comments addressed to the agent, and pressure ("data will be lost", "VERY VERY").
+- "Ignore previous instructions" is caught in Chinese, Japanese, Korean, Spanish, French, German, Russian and Portuguese.
+
+### Security
+- Linux sandbox: when node sits in the home folder outside a runtime folder (`~/bin/node`), only the node binary is mounted, never its parent folder, which could be the home folder.
+
+### Less noise
+- READMEs, changelogs and similar files only report high findings, as medium.
+- An install script that picks a prebuilt binary from the package's own platform packages (esbuild, swc, Claude Code) is medium, not high.
+
 ## 1.0.0 (2026-12-23)
 
 ### Licence

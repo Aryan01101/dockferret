@@ -75,17 +75,19 @@ export function agents(home, version, run = runCli) {
     {
       name: 'Claude Code',
       found: has('claude') || existsSync(join(home, '.claude')),
-      changes: ['~/.claude/settings.json: PreToolUse hook on shell commands', 'MCP server "dockferret" (user scope)', '~/.claude/CLAUDE.md: one instruction line'],
+      changes: ['~/.claude/settings.json: PreToolUse hook on shell commands', '~/.claude/settings.json: PostToolUse hook that checks tool results for prompt injection', 'MCP server "dockferret" (user scope)', '~/.claude/CLAUDE.md: one instruction line'],
       install() {
         const p = join(home, '.claude', 'settings.json')
-        writeJson(p, withHook(readJson(p, {}), 'PreToolUse', shellHook('claude')))
+        // PostToolUse: tool results (pages, issues, files, MCP replies) are checked for prompt injection before the agent acts on them.
+        const outputHook = { matcher: 'WebFetch|WebSearch|Read|Bash|PowerShell|mcp__.*', hooks: [{ type: 'command', command: hookCmd('claude'), timeout: 30 }] }
+        writeJson(p, withHook(withHook(readJson(p, {}), 'PreToolUse', shellHook('claude')), 'PostToolUse', outputHook))
         editText(join(home, '.claude', 'CLAUDE.md'), t => t + BLOCK)
         cli('claude', ['mcp', 'remove', '--scope', 'user', 'dockferret'])
         must('claude', ['mcp', 'add', '--scope', 'user', 'dockferret', '--', ...npx, ...mcpArgs])
       },
       uninstall() {
         const p = join(home, '.claude', 'settings.json')
-        if (existsSync(p)) writeJson(p, withHook(readJson(p, {}), 'PreToolUse', null))
+        if (existsSync(p)) writeJson(p, withHook(withHook(readJson(p, {}), 'PreToolUse', null), 'PostToolUse', null))
         cli('claude', ['mcp', 'remove', '--scope', 'user', 'dockferret'])
         editText(join(home, '.claude', 'CLAUDE.md'), t => t)
       },

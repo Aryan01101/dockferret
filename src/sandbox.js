@@ -171,8 +171,13 @@ export function bwrapArgs(root, { network = false, command = 'true' } = {}) {
   }
   for (const d of ['/etc/ssl', '/etc/ca-certificates', '/etc/alternatives', '/etc/passwd', '/etc/group', '/etc/nsswitch.conf', '/etc/hosts', '/etc/resolv.conf', '/etc/localtime'])
     a.push('--ro-bind-try', d, d)
-  // node's install folder (its lib holds npm) even when it sits in the home folder; PATH folders only outside it.
-  for (const d of new Set([dirname(nodeDir), ...path])) if (d !== '/usr' && !d.startsWith('/usr/') && d !== '/') a.push('--ro-bind-try', d, d)
+  // node's install folder (its lib holds npm) when it is outside the home folder or inside a runtime folder (~/.nvm/...).
+  // Anywhere else in home (~/bin/node), its folder could be home itself, so only the node binary goes in.
+  let realHome = home; try { realHome = realpathSync(home) } catch {}
+  const runtimes = RUNTIME_DIRS.flatMap(d => [`${home}/${d}`, `${realHome}/${d}`])
+  const safe = p => outsideHome(p) && !(realHome === p || realHome.startsWith(`${p.replace(/\/$/, '')}/`) || p.startsWith(`${realHome}/`)) || runtimes.some(r => p === r || p.startsWith(`${r}/`))
+  for (const d of new Set([dirname(nodeDir), ...path])) if (safe(d) && d !== '/usr' && !d.startsWith('/usr/') && d !== '/') a.push('--ro-bind-try', d, d)
+  if (!safe(nodeDir)) { let exe = process.execPath; try { exe = realpathSync(exe) } catch {}; a.push('--ro-bind', exe, exe) }
   a.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--bind', join(root, 'work'), '/work', '--bind', join(root, 'home'), '/home/ferret',
     '--chdir', '/work', '--', '/bin/sh', '-c', WRAP, 'sh', command)
   return a

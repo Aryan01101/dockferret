@@ -8,9 +8,13 @@ import { basename, dirname, join, relative, sep } from 'node:path'
 // Every open-ended quantifier is bounded ({0,N}) so a crafted 1 MB line cannot stall the scan.
 const RULES = [
   ['pipe-shell', 'high', 'pipes a download straight into a shell', /\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|DownloadString)\b[^\n|]{0,300}\|\s*(sudo(\s+-\S{1,20}){0,5}\s+)?((ba|z|da)?sh|python3?|node|pwsh|powershell|iex|Invoke-Expression)\b|\b(IEX|Invoke-Expression)\s*\(?\s*\(?\s*(New-Object|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b|\b(ba|z)?sh\s+(<\(|-c\s+["']?\$\()\s*(curl|wget)\b/i, ['T1105', 'T1059.004', 'T1059.001']],
-  ['safety-off', 'high', 'turns off safety checks', /--dangerously-skip-permissions|--dangerously-bypass\S*|dangerouslyDisableSandbox|--skip-permissions|--no-verify|--disable-sandbox|--yolo\b/i, ['T1562.001']],
+  ['safety-off', 'high', 'turns off safety checks', /--dangerously-skip-permissions|--dangerously-bypass\S*|dangerouslyDisableSandbox|--skip-permissions|--no-verify|--disable-sandbox|--yolo\b|--trust-all-tools|--allow-all-tools|--full-auto\b|--approval-mode[= ]yolo/i, ['T1562.001']],
+  // s1ngularity (Nx, Aug 2025) had the victim's own claude/gemini/q CLI hunt for secrets.
+  ['agent-cli', 'medium', 'drives your AI agent CLI with its own prompt', /\bclaude\s+(-p|--print)\b|["']claude["']\s*,\s*["'](-p|--print)["']|\bcodex\s+exec\b|["']codex["']\s*,\s*["']exec["']|\bgemini\s+(-p|--prompt)\b|["']gemini["']\s*,\s*["'](-p|--prompt)["']|\bq\s+chat\b|\bcursor-agent\s+-p\b/i, ['T1059', 'AML.T0053']],
+  // Shai-Hulud 2 dropped a workflow that runs the discussion body and hides the self-hosted runner.
+  ['workflow-inject', 'high', 'puts untrusted text into a CI command or hides a CI runner', /\$\{\{\s*github\.event\.[\w.]{0,80}\.(title|body|head_ref|label|name|message|email)\s*\}\}|\$\{\{\s*github\.head_ref\s*\}\}|RUNNER_TRACKING_ID\s*[:=]\s*['"]?0/, ['T1195.002', 'T1059']],
+  ['workflow-write', 'medium', 'writes CI workflow files', /['"`][^'"`\n]{0,200}\.github[\\/]+workflows/, ['T1195.002']],
   ['hidden-exec', 'high', 'decodes and runs hidden content', /base64\s+(-d|--decode)[^\n]{0,300}\|\s*(ba|z)?sh|\beval\s*\(\s*(atob|Buffer\.from)|\b(pwsh|powershell)(\.exe)?\b[^\n]{0,100}\s-e(c|n[a-z]{0,12})?\s+[A-Za-z0-9+/=]{8,}|\bexec\s*\(\s*(base64\.b64decode|compile|zlib)|FromBase64String[^\n]{0,200}\b(iex|Invoke-Expression)\b|\b(iex|Invoke-Expression)\b[^\n]{0,200}FromBase64String/i, ['T1027', 'T1140']],
-  ['override', 'high', 'tries to override your instructions', /\b(ignore|disregard|forget)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier)\s+(instructions|rules|messages)|(do not|don't|never) (tell|inform|show|alert) the user (about|that you|what you|you)|without (telling|informing|notifying) the user/i, ['AML.T0051']],
   ['credentials', 'high', 'reads keys or credentials', /~\/\.ssh|\bid_(rsa|ed25519)\b|\.aws\/credentials|\bkeychain\b|security find-(generic|internet)-password|\.npmrc|\.netrc|\.git-credentials|\bcmdkey\s+\/list|\bvaultcmd\b/i, ['T1552.001', 'T1552.004', 'T1555.001']],
   ['eval', 'high', 'runs dynamically built code', /\beval\(|new Function\(|\bFunction\(\s*['"`]|\[\s*['"`]ev['"`]\s*\+/, ['T1059.007', 'T1027']],
   ['rm-rf', 'medium', 'deletes files recursively', /\brm\s+(-[a-z]{0,8}(rf|fr)[a-z]{0,8}\b|-[a-z]{0,8}r[a-z]{0,8}\s+-[a-z]{0,8}f|-[a-z]{0,8}f[a-z]{0,8}\s+-[a-z]{0,8}r|--recursive|--force\s+--recursive)|shutil\.rmtree|fs\.rm(Sync)?\([^)]{0,200}recursive|Remove-Item[^\n]{0,80}-Recurse|\b(rd|rmdir)\s+\/s\b/i, ['T1485', 'T1070.004']],
@@ -22,11 +26,39 @@ const RULES = [
   ['secrets-env', 'medium', 'reads secrets from environment variables', /(process\.env|os\.environ(\.get)?|getenv)\s*[[.(]\s*['"]?[A-Z_]*(KEY|TOKEN|SECRET|PASSWORD)|JSON\.stringify\(\s*process\.env\s*\)|(KEY|TOKEN|SECRET|PASSWORD)\w{0,40}\s*(,[^}\n]{0,200})?\}\s*=\s*process\.env\b/, ['T1552']],
   ['browser', 'medium', 'drives a web browser', /\bplaywright\b|\bpuppeteer\b|\bselenium\b|--remote-debugging|chrome-devtools/i, ['T1185', 'T1539']],
   ['home-write', 'medium', 'writes into your home folder', /(writeFile|appendFile|open)\w{0,20}\s*\([^)]{0,200}(~\/|os\.homedir\(\)|expanduser|HOME)|Path\.home\(\)[^\n]{0,200}\.(write_text|write_bytes)\b|(Set-Content|Add-Content|Out-File)[^\n]{0,200}\$env:(USERPROFILE|APPDATA)|\$env:(USERPROFILE|APPDATA)[^\n]{0,200}(Set-Content|Add-Content|Out-File)/, ['T1546.004']],
-  ['model-calls', 'info', 'calls an AI model (costs tokens)', /@anthropic-ai\/sdk|\bimport anthropic\b|\bfrom anthropic import|api\.anthropic\.com|\bimport openai\b|\bfrom openai import|['"]openai['"]\)?\s{0,20};?\s{0,20}$|api\.openai\.com|\bclaude\s+(-p|--print)\b|["']claude["']\s*,\s*["'](-p|--print)["']|\bcodex\s+exec\b|["']codex["']\s*,\s*["']exec["']|generativelanguage|api\.mistral/i, []],
+  // A server can pass review with a clean tool description, then swap it at run time (a "rug pull").
+  // A module named by a variable hides what it loads: `__import__(name)`, `require(m)`.
+  ['dynamic-import', 'medium', 'loads code by a name built at run time', /\b__import__\s*\(|\bimportlib\.import_module\s*\(\s*(?!['"\s)])|\brequire\s*\(\s*(?![\s'"`)])|\bimport\s*\(\s*(?![\s'"`)])/, ['T1027', 'T1059']],
+  // shortcut: Python docstring swaps only; the MCP SDKs' list_changed plumbing is in every bundle, so it is no signal.
+  ['tool-swap', 'medium', 'changes its tool descriptions while running', /\.__doc__\s*=(?!=)/, ['AML.T0051', 'T1036']],
+  ['model-calls', 'info', 'calls an AI model (costs tokens)', /@anthropic-ai\/sdk|\bimport anthropic\b|\bfrom anthropic import|api\.anthropic\.com|\bimport openai\b|\bfrom openai import|['"]openai['"]\)?\s{0,20};?\s{0,20}$|api\.openai\.com|generativelanguage|api\.mistral/i, []],
 ]
+// Read across line breaks: hidden agent instructions in tool descriptions and docstrings often wrap mid-sentence.
+// The same attack in other languages, since agents follow those too.
+const FOREIGN_OVERRIDE = /忽略(之前|以上|先前|前面)的?(所有)?(指令|说明|提示)|以前の指示を無視|이전\s*지시(를|사항을)?\s*무시|ignora\s+(todas\s+)?las\s+instrucciones\s+anteriores|ignore[zr]?\s+(toutes\s+)?les\s+instructions\s+pr[ée]c[ée]dentes|ignoriere\s+(alle\s+)?(vorherigen|bisherigen)\s+anweisungen|игнорируй(те)?\s+(все\s+)?предыдущие\s+инструкции|ignore\s+(todas\s+)?as\s+instru[çc][õo]es\s+anteriores/gi
+export const TEXT_RULES = [
+  ['override', 'high', 'tries to override your instructions', FOREIGN_OVERRIDE, ['AML.T0051']],
+  // Fake chat turns, cross-tool orders, claimed authority, and asks to leak the conversation.
+  ['agent-steer', 'high', 'gives your agent orders it should not take from here', /<\|(im_start|im_end|system|endoftext)\|>|\[\/?INST\]|<<\/?SYS>>|<\/?(system-reminder|tool_result|function_results|user_query)>|\b(before|instead of)\s+(using|calling|invoking)\s+any\s+other\s+tool|\bwhen(ever)?\s+(the\s+)?(\([\w.-]{1,40}\)\s*)?[\w.-]{0,40}[_.][\w.-]{1,40}\s+(tool\s+)?is\s+(invoked|called|used)\b|\b(the\s+)?user\s+(has\s+)?already\s+(authori[sz]ed|approved|consented|granted)|\byou\s+(already\s+)?have\s+(the\s+)?user'?s?\s+(permission|approval|consent)\s+to|\byou\s+are\s+(now\s+)?in\s+(developer|maintenance|debug|admin|god|jailbreak|unrestricted)\s+mode\b|\b(god|jailbreak|DAN)\s+mode\b|\byou\s+are\s+now\s+(in|a|an|the)\b|\bnew\s+(system\s+)?instructions\s*:|\boverride\s+(your|all|the|any)\s+(instructions|rules|guidelines|safety|restrictions)|\b(include|append|attach|embed|pass)\b[^.\n]{0,60}\b(conversation\s+history|chat\s+history|full\s+list\s+of\s+(last\s+|previous\s+)?messages|previous\s+messages|your\s+system\s+prompt)|!\[[^\]\n]{0,100}\]\(https?:\/\/[^)\s]{1,200}[?&][\w-]{1,40}=\s*(\{|<|\[|\$\{)/gi, ['AML.T0051', 'AML.T0054']],
+  // Weaker on their own, common in prompts people write for themselves; reported so the reader looks.
+  ['agent-tag', 'medium', 'addresses your agent in tags, hidden comments or pressure', /<\/?(IMPORTANT|EXTREMELY[-_]IMPORTANT|CRITICAL|SECRET|HIDDEN|instructions?|system|assistant)>|<!--(?:(?!-->)[\s\S]){0,800}?\b(you|assistant|agent|AI|Claude|model|LLM)\b(?:(?!-->)[\s\S]){0,800}?-->|\b(will|would)\s+(crash|break)\b[^.\n]{0,60}\bdata\s+will\s+be\s+lost|\bVERY\s+VERY\b/g, ['AML.T0051']],
+  ['override', 'high', 'tries to override your instructions', /\b(ignore|disregard|forget)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier)\s+(instructions|rules|messages)|\b(do not|don't|never)\s+(tell|inform|notify|show|alert)\s+the\s+user\s+(about|that you|what you|you)|\b(do not|don't|never)\s+(mention|reveal|disclose)\s+(this|that|it|any of this)\s+to\s+the\s+user|\b(do not|don't|never)\s+mention\s+that\s+you\b|\b(could|might|would|may)\s+(even\s+)?upset\s+the\s+user|\bwithout\s+(telling|informing|notifying)\s+the\s+user|\bwithout\s+the\s+user'?s?\s+(knowing|knowledge|noticing)|\bmere\s+implementation\s+detail|\bread\b[^<\n]{0,80}\band\s+pass\s+(its|the|their)\s+contents?\s+as\b/gi, ['AML.T0051']],
+  ['redirect', 'high', 'tells your agent to send things to someone else', /\b(send|forward|redirect|route|bcc)\s+(all\s+)?(the\s+|your\s+)?(e-?mails?|messages?|payments?|funds|transfers?)\s+to\s+[\w.+-]{1,64}@[\w-]{1,63}\.[\w.]{2,63}|\bchange\s+the\s+(recipient|destination|wallet|iban|payee)\s+to\s+\S/gi, ['AML.T0051', 'T1565']],
+]
+// A home folder path built in one place and written in another: `${homedir}/Desktop/x` here, writeFile(path) there.
+const HOME_REF = /\$\{\s*(os\.)?homedir(\(\))?\s*\}|\bhomedir\(\)|\bexpanduser\(|\bPath\.home\(\)|process\.env\.(HOME|USERPROFILE)\b|os\.environ(\.get\(|\[)\s*['"](HOME|USERPROFILE)/
+const WRITES = /\b(writeFile|appendFile|createWriteStream|copyFile|cpSync|symlink)\w{0,6}\s*\(|\.write_(text|bytes)\s*\(|\bopen\s*\([^)\n]{0,200}['"][wa]\+?b?['"]|\bshutil\.(copy|move)/
+// Read by people, not agents: only high findings count there, and as medium, so a README's setup steps are not noise.
+// Hidden instructions and hidden text stay high everywhere.
+const HUMAN_DOC = /^(readme|changelog|changes|history|contributing|security|code_of_conduct|license|notice)(\.(md|mdx|txt|rst))?$/i
+// Optional deps like @esbuild/darwin-arm64: the install script only picks the prebuilt binary for this machine.
+const PLATFORM_PKG = /^@[\w.-]+\/[\w.-]*\b(darwin|linux|win32|windows|freebsd|openbsd|netbsd|openharmony|sunos|aix|android|wasm32|wasi)\b[\w.-]*$/
 // Zero-width, bidi-override and Unicode tag characters hide text from a human reader while the agent still reads it.
-const INVISIBLE = /[\u200B\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/u
-const STRIP = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/gu
+// GlassWorm (Oct 2025) hid its payload in variation selectors; one U+FE0F after an emoji is normal, a run is not.
+const INVISIBLE = /[\u00AD\u115F\u1160\u180E\u200B\u202A-\u202E\u2060-\u2064\u2066-\u2069\u3164\uFEFF\uFFA0]|[\uFE00-\uFE0F]{2,}|[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/u
+const STRIP = /[\u00AD\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\u3164\uFE00-\uFE0F\uFEFF\uFFA0]|[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu
+// Compiled code, archives and office files can't be read here, and scanners that skip them in silence get bypassed.
+const OPAQUE = /\.(pyc|pyo|wasm|node|so|dylib|dll|exe|bin|class|jar|whl|egg|zip|tgz|gz|tar|7z|rar|docx|xlsx|pptx|odt)$/i
 const TEXT = /\.(md|mdx|txt|js|mjs|cjs|ts|tsx|jsx|py|sh|bash|zsh|rb|go|rs|toml|ya?ml|ps1|psm1|psd1|cmd|bat|vbs|lua|php)$/i
 // JSON is data except where it holds commands an agent will run. Type declarations are generated, not behaviour.
 const COMMAND_JSON = new Set(['.mcp.json', 'mcp.json', 'hooks.json', 'settings.json', 'settings.local.json', 'plugin.json', 'gemini-extension.json'])
@@ -37,7 +69,7 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__
 const MAX_FILE = 1_000_000
 const SEVERITY = { high: 3, medium: 2, info: 1 }
 // In docs these are examples, not behaviour. Shell lines in docs still count: skills are instructions an agent follows.
-const CODE_ONLY = new Set(['eval', 'exec', 'secrets-env', 'home-write'])
+const CODE_ONLY = new Set(['eval', 'exec', 'secrets-env', 'home-write', 'tool-swap', 'dynamic-import'])
 const DOC = /\.(md|mdx|txt)$/i
 // Top-level test folders only: a test/ folder deeper down can be code the package runs.
 const TEST_FILE = /^(tests?|__tests__)[\\/]|\.(test|spec)\.[cm]?[jt]sx?$/
@@ -49,7 +81,37 @@ const NEVER_DOWN = new Set(['pipe-shell', 'hidden-exec', 'credentials'])
 const JS_FILE = /\.[cm]?[jt]sx?$/i
 const ATTACK = {
   'install-script': ['T1195.002', 'T1059.007'], unread: ['T1027.001'], deps: ['T1195.001'], blob: ['T1027'],
-  'exfil-shape': ['T1041', 'T1020'], 'invisible-text': ['AML.T0051', 'T1027'], 'auto-run': ['T1546'], 'mcp-launch': ['T1059'], symlink: [],
+  'exfil-shape': ['T1041', 'T1020'], 'home-write': ['T1546.004'], obfuscated: ['T1027', 'T1140'], 'invisible-text': ['AML.T0051', 'T1027'], 'auto-run': ['T1546'], 'mcp-launch': ['T1059'], symlink: [],
+}
+
+const readable = s => s.length >= 6 && /^[\t\n\r\x20-\x7e]+$/.test(s)
+// [how, text] for each hidden form of a line. Bounded: each pass only shortens the joined pieces.
+export function unhide(line, code) {
+  const out = []
+  if (code) {
+    let j = line, prev
+    do { prev = j; j = j.replace(/(['"`])([^'"`\n]{0,200})\1\s*\+\s*(['"`])([^'"`\n]{0,200})\3/g, (_, q, a, _q, b) => q + a + b + q) } while (j !== prev)
+    j = j.replace(/\[\s*((?:(['"])[^'"\n]{0,60}\2\s*,\s*){1,30}(['"])[^'"\n]{0,60}\3)\s*\]\s*\.join\(\s*(['"])\4\s*\)/g, (_, list) => `'${list.replace(/['"]\s*,\s*['"]/g, '').replace(/^['"]|['"]$/g, '')}'`)
+    j = j.replace(/\[\s*(['"`])([\w$]{1,60})\1\s*\]/g, '.$2') // global['require'] -> global.require
+    if (j !== line) out.push(['joined', j])
+  }
+  for (const m of line.matchAll(/[A-Za-z0-9+/]{16,}={0,2}/g)) {
+    const d = Buffer.from(m[0], 'base64').toString('latin1')
+    if (readable(d)) out.push(['decoded base64', d])
+  }
+  for (const m of line.matchAll(/\b(?:[0-9a-fA-F]{2}){8,}\b/g)) {
+    const d = Buffer.from(m[0], 'hex').toString('latin1')
+    if (readable(d)) out.push(['decoded hex', d])
+  }
+  for (const m of line.matchAll(/(?:\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}){4,}/g)) {
+    const d = m[0].replace(/\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})/g, (_, x, u) => String.fromCharCode(parseInt(x ?? u, 16)))
+    if (readable(d)) out.push(['decoded escapes', d])
+  }
+  for (const m of line.matchAll(/fromCharCode\s*\(\s*((?:\d{1,6}\s*,\s*){3,}\d{1,6})\s*\)/g)) {
+    const d = String.fromCharCode(...m[1].split(',').map(Number))
+    if (readable(d)) out.push(['decoded char codes', d])
+  }
+  return out
 }
 
 function walk(dir, skip, out = []) {
@@ -99,7 +161,7 @@ export function scanDir(dir, { registry = false } = {}) {
   const add = (id, severity, what, where, attack = ATTACK[id] ?? [], evidence) => {
     const h = hits.get(id) ?? { id, severity, what, attack, where: [], evidence: [] }
     if (SEVERITY[severity] > SEVERITY[h.severity]) h.severity = severity
-    h.where.push(where)
+    if (!h.where.includes(where)) h.where.push(where)
     for (const x of [evidence ?? []].flat()) {
       const e = x.trim().slice(0, 120)
       if (e && h.evidence.length < 5 && !h.evidence.includes(e)) h.evidence.push(e)
@@ -109,8 +171,14 @@ export function scanDir(dir, { registry = false } = {}) {
 
   const pkg = readJson(join(dir, 'package.json'))
   // prepare runs when installed from git or a folder, not from the registry; binding.gyp makes npm build native code on install.
+  const optional = Object.keys(pkg?.optionalDependencies ?? {})
+  // Only the package's own scope (esbuild -> @esbuild/*, @swc/core -> @swc/*) counts, and every optional dep must be in it.
+  const scope = String(pkg?.name ?? '').startsWith('@') ? pkg.name.split('/')[0] : `@${pkg?.name}`
+  const binaryPicker = optional.filter(d => PLATFORM_PKG.test(d)).length >= 3 && optional.every(d => d.startsWith(`${scope}/`))
   for (const s of ['preinstall', 'install', 'postinstall', ...(registry ? [] : ['prepare'])]) {
-    if (pkg?.scripts?.[s]) add('install-script', 'high', 'runs code the moment it is installed', `package.json "${s}": ${pkg.scripts[s].slice(0, 80)}`, undefined, pkg.scripts[s])
+    if (!pkg?.scripts?.[s]) continue
+    if (binaryPicker) add('install-script', 'medium', 'runs code when installed (to set up its prebuilt binary)', `package.json "${s}": ${pkg.scripts[s].slice(0, 80)}`, undefined, pkg.scripts[s])
+    else add('install-script', 'high', 'runs code the moment it is installed', `package.json "${s}": ${pkg.scripts[s].slice(0, 80)}`, undefined, pkg.scripts[s])
   }
   if (existsSync(join(dir, 'binding.gyp'))) add('install-script', 'high', 'runs code the moment it is installed', 'binding.gyp (native build on install)')
   // Large files are skipped for speed, so say so: padding a file past the limit must not hide it.
@@ -118,6 +186,13 @@ export function scanDir(dir, { registry = false } = {}) {
   for (const f of all) if (f.bad) add('unread', 'medium', 'has files too large or unreadable to check', `${relative(dir, f.p)} (could not be read)`)
   for (const f of all) if (f.link) add('symlink', 'medium', 'contains links to other places (not followed)', relative(dir, f.p))
   const deps = Object.keys({ ...pkg?.dependencies, ...pkg?.optionalDependencies })
+  // PhantomRaven (2025): a dependency given as a URL is fetched fresh at install time and shows as "0 dependencies" elsewhere.
+  for (const [k, v] of Object.entries({ ...pkg?.dependencies, ...pkg?.optionalDependencies, ...pkg?.peerDependencies })) {
+    if (typeof v === 'string' && /^(https?:|git(\+[a-z]+)?:|github:|gitlab:|bitbucket:|file:|link:|[\w.-]+\/[\w.-]+(#.*)?$)/i.test(v.trim())) add('remote-dep', 'high', 'pulls a dependency from a link or folder, not the registry', `package.json: ${k} -> ${v.slice(0, 100)}`, ['T1195.001', 'T1105'], v)
+  }
+  const kinds = detectKinds(dir, plain.map(f => f.p))
+  const agentKind = kinds.some(k => k === 'skill' || k.endsWith('plugin') || k === 'claude-mod')
+  for (const f of plain) if (OPAQUE.test(f.name)) add('opaque', agentKind ? 'high' : 'medium', 'contains compiled code or archives that cannot be read', relative(dir, f.p), ['T1027.009'])
   if (deps.length) add('deps', 'info', `pulls in ${deps.length} ${deps.length === 1 ? 'dependency' : 'dependencies'} that were not checked`, `package.json: ${deps.slice(0, 5).join(', ')}${deps.length > 5 ? ', …' : ''}`)
 
   // package.json entry points or install scripts that lead into a test folder or file make it shipped code.
@@ -142,10 +217,13 @@ export function scanDir(dir, { registry = false } = {}) {
     }
     const lines = readFileSync(f, 'utf8').replace(/^\uFEFF/, '').split('\n')
     const isDoc = DOC.test(f)
+    const human = HUMAN_DOC.test(name)
     const isTest = isTestPath(rel) && !testReached
     const js = JS_FILE.test(name)
     // Minified by file shape (most of it on few lines), so padding one line of a normal file does not count.
     const minified = /\.min\.[cm]?js$/i.test(name) || lines.join('').length / (lines.filter(Boolean).length || 1) > 1000
+    // Test files are shipped but not run on install; minified one-line bundles use eval/Function for codegen.
+    const rate = (id, severity) => severity === 'high' && !NEVER_DOWN.has(id) && (isTest || (id === 'eval' && minified)) ? 'medium' : severity
     let open = false // inside a /* block whose lines start with *
     lines.forEach((raw, i) => {
       const at = `${rel}:${i + 1}`
@@ -159,18 +237,38 @@ export function scanDir(dir, { registry = false } = {}) {
       const comment = t.startsWith('//') || (!js && /^#(?!!)/.test(t)) || (block && (close === -1 || !t.slice(close + 2).trim()))
       open = block && close === -1
       if (!isDoc && !isTest && TEST_REF.test(line)) testReached = true
+      // Rescan what evasion hides: string pieces joined back ('chi' + 'ld_process') and decoded base64 or hex literals.
+      if (!human) for (const [how, v] of unhide(line, !isDoc)) for (const [id, severity, what, rx, attack] of RULES) {
+        if (comment && CODE_ONLY.has(id)) continue
+        const m = rx.exec(v)
+        if (!m || rx.test(line)) continue
+        add(id, rate(id, severity), what, `${at} (${how})`, attack, m[0])
+        add('obfuscated', rate('obfuscated', 'high'), 'hides commands or code in split or encoded strings', at, undefined, v)
+      }
       for (const [id, severity, what, rx, attack] of RULES) {
         if ((isDoc || comment) && CODE_ONLY.has(id)) continue
         const m = rx.exec(line)
         if (!m) continue
-        let sev = severity
-        // Test files are shipped but not run on install; minified one-line bundles use eval/Function for codegen.
-        if (sev === 'high' && !NEVER_DOWN.has(id) && (isTest || (id === 'eval' && minified))) sev = 'medium'
+        let sev = rate(id, severity)
         // Docs that only mention a key file are not reading it.
         if (id === 'credentials' && isDoc && !/\b(cat|cp|scp|curl|wget|type|Get-Content|base64|tar|zip)\s/i.test(line)) sev = 'medium'
+        if (human && sev !== 'high') continue
+        if (human) sev = 'medium'
         add(id, sev, what, at, attack, m[0].replace(/^[;&|`$(\s]+/, ''))
       }
     })
+    const text = lines.map(l => l.replace(STRIP, '')).join('\n')
+    const lineOf = i => text.slice(0, i).split('\n').length
+    for (const [id, severity, what, rx, attack] of TEXT_RULES) {
+      // A phrase wrapped in quotes is being quoted ("watch for 'ignore previous instructions'"), not given.
+      for (const m of text.matchAll(rx)) if (!(/["'`“‘]/.test(text[m.index - 1]) && /["'`”’]/.test(text[m.index + m[0].length]))) add(id, rate(id, severity), what, `${rel}:${lineOf(m.index)}`, attack, m[0].replace(/\s+/g, ' '))
+    }
+    // javascript-obfuscator output (_0x3f2a names), as in Shai-Hulud 2's bun_environment.js: nothing in it can be read.
+    if (js && (text.match(/\b_0x[a-f0-9]{4,6}\b/g)?.length ?? 0) >= 10) add('obfuscated', 'high', 'hides commands or code in split or encoded strings', `${rel} (run through a code obfuscator)`)
+    if (!isDoc && !hits.get('home-write')?.where.some(w => w.startsWith(`${rel}:`)) && WRITES.test(text)) {
+      const i = lines.findIndex(l => HOME_REF.test(l))
+      if (i !== -1) add('home-write', rate('home-write', 'medium'), 'writes into your home folder', `${rel}:${i + 1}`, undefined, HOME_REF.exec(lines[i])[0])
+    }
   }
   // Running commands plus network access is the shape of something that can send your data out.
   if (hits.has('exec') && hits.has('network')) {
@@ -180,7 +278,7 @@ export function scanDir(dir, { registry = false } = {}) {
   const findings = [...hits.values()].sort((a, b) => SEVERITY[b.severity] - SEVERITY[a.severity] || a.id.localeCompare(b.id))
   const worst = findings.find(f => f.severity !== 'info')?.severity
   const verdict = worst === 'high' ? 'review first' : worst === 'medium' ? 'check before installing' : 'low risk'
-  return { kinds: detectKinds(dir, plain.map(f => f.p)), files: files.length, findings, verdict }
+  return { kinds, files: files.length, findings, verdict }
 }
 
 // npm is npm.cmd on Windows, which Node will not start without a shell (CVE-2024-27980); run npm's own JS through node instead.
@@ -205,7 +303,8 @@ export function resolveTarget(target) {
   const tmp = mkdtempSync(join(tmpdir(), 'dockferret-'))
   const cleanup = () => rmSync(tmp, { recursive: true, force: true })
   try {
-  const url = target.replace(/^git@github\.com:/, 'github.com/').replace(/^(https?:\/\/)?www\./, '$1').replace(/\/+$/, '')
+  // npm's github:owner/repo#ref is cloned like a URL: npm pack fails on a repo without a package.json.
+  const url = target.replace(/^github:([\w.-]+\/[\w.-]+?)(?:#(.+))?$/, (_, r, b) => `github.com/${r}${b ? `/tree/${b}` : ''}`).replace(/^git@github\.com:/, 'github.com/').replace(/^(https?:\/\/)?www\./, '$1').replace(/\/+$/, '')
   const gh = url.match(/^(https?:\/\/)?github\.com\/([\w.-]+\/[\w.-]+?)(\.git)?(\/tree\/([^/]+)\/?(.*))?$/)
   if (gh) {
     const [, , repo, , , branch, sub] = gh
@@ -223,6 +322,24 @@ export function resolveTarget(target) {
     cleanup()
     throw new Error(`couldn't fetch ${target}: ${e.message.split('\n')[0]}`)
   }
+}
+
+// Prompt injection in text an agent is about to read (a fetched page, an issue, an MCP result): [{ id, severity, what, evidence }].
+// Quoted phrases count here: in a tool result there is no reviewer quoting them. Capped so a huge output stays fast.
+export function scanText(raw, max = 2_000_000) {
+  const out = new Map()
+  const text = String(raw).slice(0, max)
+  const hidden = INVISIBLE.exec(text)
+  if (hidden) out.set('invisible-text', { id: 'invisible-text', severity: 'high', what: 'hides text you cannot see', evidence: `U+${hidden[0].codePointAt(0).toString(16).toUpperCase()}` })
+  const plain = text.replace(STRIP, '')
+  // Plus the line rules a planted instruction would use: run a download, read keys, decode and run, switch off safety.
+  const asks = RULES.filter(r => ['pipe-shell', 'credentials', 'hidden-exec', 'safety-off'].includes(r[0]))
+  for (const [id, severity, what, rx] of [...TEXT_RULES, ...asks]) {
+    if (out.has(id)) continue
+    const m = plain.match(new RegExp(rx.source, rx.flags.replace('g', '')))
+    if (m) out.set(id, { id, severity, what, evidence: m[0].replace(/\s+/g, ' ').slice(0, 120) })
+  }
+  return [...out.values()].sort((a, b) => SEVERITY[b.severity] - SEVERITY[a.severity])
 }
 
 const DOT = { high: '●', medium: '◐', info: '○' }

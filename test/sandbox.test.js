@@ -144,6 +144,25 @@ test('bwrap never mounts a folder above home or a WSL Windows drive', () => {
   } finally { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v }
 })
 
+test('bwrap mounts node from ~/bin as the binary alone, never home itself; nvm keeps its folder', () => {
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, PATH: process.env.PATH }, exe = process.execPath
+  try {
+    process.env.HOME = process.env.USERPROFILE = '/home/u'
+    process.env.PATH = '/usr/bin'
+    process.execPath = '/home/u/bin/node'
+    let a = bwrapArgs('/tmp/r')
+    for (const p of ['/home/u', '/home/u/bin']) assert.ok(!a.includes(p), p)
+    assert.equal(a[a.indexOf('/home/u/bin/node') - 1], '--ro-bind')
+    process.execPath = '/home/u/.nvm/versions/node/v22/bin/node'
+    a = bwrapArgs('/tmp/r')
+    assert.ok(a.includes('/home/u/.nvm/versions/node/v22'))
+    assert.ok(!a.includes('/home/u/bin/node'))
+  } finally {
+    process.execPath = exe
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+  }
+})
+
 test('macOS profile keeps node from mise, nodenv and n readable', () => {
   const p = profile('/private/tmp/r')
   for (const d of ['.local/share/mise', '.nodenv', 'n']) assert.ok(p.includes(`(subpath ${JSON.stringify(`${homedir()}/${d}`)})`), d)
