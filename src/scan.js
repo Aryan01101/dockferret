@@ -180,7 +180,7 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
   const add = (id, severity, what, where, attack = ATTACK[id] ?? [], evidence) => {
     const h = hits.get(id) ?? { id, severity, what, attack, where: [], evidence: [] }
     if (SEVERITY[severity] > SEVERITY[h.severity]) h.severity = severity
-    if (!h.where.includes(where)) h.where.push(where)
+    if (h.where.length < 500 && !h.where.includes(where)) h.where.push(where)
     for (const x of [evidence ?? []].flat()) {
       const e = x.trim().slice(0, 120)
       if (e && h.evidence.length < 5 && !h.evidence.includes(e)) h.evidence.push(e)
@@ -193,7 +193,8 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
   const optional = Object.keys(pkg?.optionalDependencies ?? {})
   // Only a known binary installer, by the name that was asked for from the registry (never the package's own claim),
   // whose optional deps are all its own platform packages (esbuild -> @esbuild/*).
-  const asked = String(target ?? '').replace(/^npm:/, '').replace(/^(@?[^@]+)@.*$/, '$1')
+  // A plain name with at most a version, range or tag: aliases (esbuild@npm:x), URLs, git and file specs never qualify.
+  const asked = String(target ?? '').replace(/^npm:/, '').match(/^(@[\w.-]+\/[\w.-]+|[\w.-]+)(?:@([\w.^~<>=*| -]*))?$/)?.[1] ?? ''
   const scope = asked.startsWith('@') ? asked.split('/')[0] : `@${asked}`
   const binaryPicker = registry && BINARY_INSTALLERS.has(asked) && pkg?.name === asked && optional.filter(d => PLATFORM_PKG.test(d)).length >= 3 && optional.every(d => d.startsWith(`${scope}/`))
   for (const s of ['preinstall', 'install', 'postinstall', ...(registry ? [] : ['prepare'])]) {
@@ -289,7 +290,8 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
         // In prose, a phrase wrapped in quotes is usually being quoted, so it is medium, not dropped. In code, quotes are just strings.
         const quoted = isDoc && /["'`“‘]/.test(text[m.index - 1]) && /["'`”’]/.test(text[m.index + m[0].length])
         add(id, quoted ? 'medium' : rate(id, severity), what, `${rel}:${lineOf(m.index)}${quoted ? ' (quoted)' : ''}`, attack, m[0].replace(/\s+/g, ' '))
-        if (++count >= 50) break
+        // Only full-weight matches count toward the cap: quoted decoys can't use it up before the real one.
+        if (!quoted && ++count >= 50) break
       }
     }
     for (const c of agentComments(text).slice(0, 50)) add('agent-tag', rate('agent-tag', 'medium'), 'addresses your agent in tags, hidden comments or pressure', `${rel}:${lineOf(c.index)}`, ATTACK['agent-tag'], c.text)
@@ -338,7 +340,8 @@ export function resolveTarget(target) {
   const short = target.match(/^github:([\w.-]+\/[\w.-]+?)(?:\.git)?(?:#(.+))?$/)
   if (short) {
     const [, repo, ref] = short
-    if (ref && (/^semver:/i.test(ref) || ref.startsWith('-') || /[\s:]/.test(ref))) throw new Error(`ref "${ref}" can't be resolved exactly as npm does`)
+    // '%' too: npm decodes it, git would not, so the two would read different refs.
+    if (ref && (/^semver:/i.test(ref) || ref.startsWith('-') || /[\s:%]/.test(ref))) throw new Error(`ref "${ref}" can't be resolved exactly as npm does`)
     const at = join(tmp, 'repo'), git = args => execFileSync('git', args, { stdio: 'ignore', timeout: 120_000 })
     git(['init', '-q', at])
     git(['-C', at, 'fetch', '-q', '--depth', '1', `https://github.com/${repo}.git`, ref ?? 'HEAD'])
