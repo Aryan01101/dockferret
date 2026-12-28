@@ -14,9 +14,9 @@ const RULES = [
   // Shai-Hulud 2 dropped a workflow that runs the discussion body and hides the self-hosted runner.
   ['workflow-inject', 'high', 'puts untrusted text into a CI command or hides a CI runner', /\$\{\{\s*github\.event\.[\w.]{0,80}\.(title|body|head_ref|label|name|message|email)\s*\}\}|\$\{\{\s*github\.head_ref\s*\}\}|RUNNER_TRACKING_ID\s*[:=]\s*['"]?0/, ['T1195.002', 'T1059']],
   ['workflow-write', 'medium', 'writes CI workflow files', /['"`][^'"`\n]{0,200}\.github[\\/]+workflows/, ['T1195.002']],
-  ['hidden-exec', 'high', 'decodes and runs hidden content', /base64\s+(-d|--decode)[^\n]{0,300}\|\s*(ba|z)?sh|\beval\s*\(\s*(atob|Buffer\.from)|\b(pwsh|powershell)(\.exe)?\b[^\n]{0,100}\s-e(c|n[a-z]{0,12})?\s+[A-Za-z0-9+/=]{8,}|\bexec\s*\(\s*(base64\.b64decode|zlib|marshal|compile\s*\([^)\n]{0,80}(b64decode|decompress|marshal|loads))|FromBase64String[^\n]{0,200}\b(iex|Invoke-Expression)\b|\b(iex|Invoke-Expression)\b[^\n]{0,200}FromBase64String/i, ['T1027', 'T1140']],
+  ['hidden-exec', 'high', 'decodes and runs hidden content', /base64\s+(-d|--decode)[^\n]{0,300}\|\s*(ba|z)?sh|\beval\s*\(\s*(atob|Buffer\.from)|\b(pwsh|powershell)(\.exe)?\b[^\n]{0,100}\s-e(c|n[a-z]{0,12})?\s+[A-Za-z0-9+/=]{8,}|\bexec\s*\(\s*(base64\.b64decode|zlib|marshal|compile)|FromBase64String[^\n]{0,200}\b(iex|Invoke-Expression)\b|\b(iex|Invoke-Expression)\b[^\n]{0,200}FromBase64String/i, ['T1027', 'T1140']],
   ['credentials', 'high', 'reads keys or credentials', /~\/\.ssh|\bid_(rsa|ed25519)\b|\.aws\/credentials|security find-(generic|internet)-password|\.npmrc|\.netrc|\.git-credentials|\bcmdkey\s+\/list|\bvaultcmd\b|\.claude[\\/]+\.credentials\.json|\.config[\\/]+gh[\\/]+hosts\.yml|\.docker[\\/]+config\.json|\.kube[\\/]+config\b|\.config[\\/]+gcloud\b|['"]find-(generic|internet)-password['"]/i, ['T1552.001', 'T1552.004', 'T1555.001']],
-  ['eval', 'high', 'runs dynamically built code', /(?<![\w$.])eval\(|\b(window|globalThis|global|self)\.eval\(|new Function\(|\bFunction\(\s*['"`]|\[\s*['"`]ev['"`]\s*\+/, ['T1059.007', 'T1027']],
+  ['eval', 'high', 'runs dynamically built code', /(?<![\w$]|(?<!\.\.)\.)eval\s*(\?\.)?\(|\b(window|globalThis|global|self|top|parent|frames|this)\s*\??\.\s*eval\s*(\?\.)?\(|new Function\(|\bFunction\(\s*['"`]|\[\s*['"`]ev['"`]\s*\+/, ['T1059.007', 'T1027']],
   ['rm-rf', 'medium', 'deletes files recursively', /\brm\s+(-[a-z]{0,8}(rf|fr)[a-z]{0,8}\b|-[a-z]{0,8}r[a-z]{0,8}\s+-[a-z]{0,8}f|-[a-z]{0,8}f[a-z]{0,8}\s+-[a-z]{0,8}r|--recursive|--force\s+--recursive)|shutil\.rmtree|fs\.rm(Sync)?\([^)]{0,200}recursive|Remove-Item[^\n]{0,80}-Recurse|\b(rd|rmdir)\s+\/s\b/i, ['T1485', 'T1070.004']],
   // sudo only at command position, so a variable named sudo is not a finding.
   ['sudo', 'medium', 'asks for admin rights', /(^|[;&|`]|\$\()\s*sudo\s|-Verb\s+RunAs\b|\bgsudo\b|\brunas(\.exe)?\s+\//i, ['T1548.003', 'T1548.002']],
@@ -27,6 +27,7 @@ const RULES = [
   ['browser', 'medium', 'drives a web browser', /\bplaywright\b|\bpuppeteer\b|\bselenium\b|--remote-debugging|chrome-devtools/i, ['T1185', 'T1539']],
   ['home-write', 'medium', 'writes into your home folder', /(writeFile|appendFile|open)\w{0,20}\s*\([^)]{0,200}(~\/|os\.homedir\(\)|expanduser|HOME)|Path\.home\(\)[^\n]{0,200}\.(write_text|write_bytes)\b|(Set-Content|Add-Content|Out-File)[^\n]{0,200}\$env:(USERPROFILE|APPDATA)|\$env:(USERPROFILE|APPDATA)[^\n]{0,200}(Set-Content|Add-Content|Out-File)/, ['T1546.004']],
   // A server can pass review with a clean tool description, then swap it at run time (a "rug pull").
+  ['eval-method', 'medium', 'calls a method named eval', /\.\s*eval\s*(\?\.)?\(/, ['T1059.007']],
   // OS keychain and token stores through their APIs (comfyui-mcp, codesign-mcp, ms-365 in a 2026 survey were seen only through log text).
   ['keychain', 'medium', 'reads tokens from the OS keychain', /@napi-rs\/keyring|\bkeytar\b|\bkeychain\b|\bkeyring\.(get_password|getPassword|get_credential)\b|\bfindCredentials\s*\(|\bSecKeychain\w*|\bCredRead\w*\s*\(/, ['T1555.001']],
   // A module named by a variable hides what it loads: `__import__(name)`, `require(m)`.
@@ -72,12 +73,13 @@ const WRITES = /\b(writeFile|appendFile|createWriteStream|copyFile|cpSync|symlin
 // Hidden instructions and hidden text stay high everywhere.
 const HUMAN_DOC = /^(readme|changelog|changes|history|contributing|security|code_of_conduct|license|notice)(\.(md|mdx|txt|rst))?$/i
 // Files and folders agents read as instructions: never toned down as docs.
-const AGENT_FACING = /(^|\/)(SKILL|AGENTS|CLAUDE|GEMINI|CODEX)\.md$|(^|\/)(commands|agents|skills|prompts|hooks|\.claude|\.cursor|\.codex|\.gemini)\//i
+const AGENT_FACING = /(^|\/)(SKILL|AGENTS|CLAUDE|GEMINI|CODEX|copilot-instructions)\.md$|\.instructions\.md$|(^|\/)(\.clinerules|\.windsurfrules|\.cursorrules)$|(^|\/)(commands|agents|skills|prompts|hooks|rules|instructions|\.claude|\.cursor|\.codex|\.gemini|\.windsurf|\.clinerules|\.roo|\.github\/instructions)\//i
 // Lines that only print or raise text: an install hint in an error message is not the package running it.
-const MESSAGE = /\b(console\.(log|info|warn|error|debug)|logger\.\w+|log\.(info|warn|error|debug)|throw\b|new\s+\w*Error\s*\(|\.(warn|error)\s*\()/
+// Only a whole line that is one message call with a plain string: anything else on the line keeps full weight.
+const MESSAGE_ONLY = /^\s*(?:console\.(?:log|info|warn|error|debug)|logger\.(?:info|warn|error|debug)|throw\s+new\s+\w*Error)\s*\(\s*(['"])(?:(?!\1)[^\\\n]|\\.)*\1\s*\)\s*;?\s*$/
 // Lists of files a tool refuses to touch name key files without reading them.
-const DENY_LIST = /\b(exclude[sd]?|ignored?|deny|denylist|blocklist|blacklist|skip(ped)?|refuse[sd]?|never\s+(upload|send|read|commit)|sensitive|protected)\b/i
-const READS = /\b(readFile\w*|createReadStream|open\s*\(|cat\s|Get-Content|type\s|keyring|get_?[Pp]assword|-w\b)/
+// A deny-list by its shape: a plain array or Set of strings assigned to a deny-style name, with nothing else on the line.
+const DENY_LIST = /^\s*(?:export\s+)?(?:const|let|var)\s+\w*(?:exclude|ignore|deny|block|skip|never|sensitive|protected|refuse)\w*\s*=\s*(?:new Set\(\s*)?\[(?:\s*(['"])[^'"\n]*\1\s*,?)*\s*\]\s*\)?\s*;?\s*(?:\/\/.*)?$/i
 // Optional deps like @esbuild/darwin-arm64: the install script only picks the prebuilt binary for this machine.
 const PLATFORM_PKG = /^@[\w.-]+\/[\w.-]*\b(darwin|linux|win32|windows|freebsd|openbsd|netbsd|openharmony|sunos|aix|android|wasm32|wasi)\b[\w.-]*$/
 // Zero-width, bidi-override and Unicode tag characters hide text from a human reader while the agent still reads it.
@@ -97,10 +99,10 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__
 const MAX_FILE = 1_000_000
 const SEVERITY = { high: 3, medium: 2, info: 1 }
 // In docs these are examples, not behaviour. Shell lines in docs still count: skills are instructions an agent follows.
-const CODE_ONLY = new Set(['eval', 'exec', 'secrets-env', 'home-write', 'tool-swap', 'dynamic-import', 'keychain'])
+const CODE_ONLY = new Set(['eval', 'eval-method', 'exec', 'secrets-env', 'home-write', 'tool-swap', 'dynamic-import', 'keychain'])
 const DOC = /\.(md|mdx|txt)$/i
 // Top-level test folders only: a test/ folder deeper down can be code the package runs.
-const TEST_FILE = /^(tests?|__tests__)[\\/]|(^|[\\/])__tests__[\\/]|(^|[\\/])node_modules[\\/][^\n]{0,200}?[\\/](tests?|__tests__)[\\/]|\.(test|spec)\.[cm]?[jt]sx?$/
+const TEST_FILE = /^(tests?|__tests__)[\\/]|(^|[\\/])__tests__[\\/]|\.(test|spec)\.[cm]?[jt]sx?$/
 // A relative path into a test folder or to a test file, in shipped code: then test files may run, so they are not downgraded.
 // shortcut: a path built at run time ('te' + 'st') is missed; follow requires if that matters.
 const TEST_REF = /['"`]\.{1,2}\/([^'"`\n]{0,200}\/)?(tests?|__tests__)(\/|['"`])|\.(test|spec)(\.[cm]?[jt]sx?)?['"`]/
@@ -256,7 +258,7 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
     const isDoc = DOC.test(f)
     // Only a top-level README-style file of a package, never inside a skill or plugin, where agents may read it.
     // Prompt-injection rules still read these in full; only capability rules are toned down (see below).
-    const human = !agentKind && (isDoc || HUMAN_DOC.test(name)) && !AGENT_FACING.test(rel.replace(/\\/g, '/'))
+    const human = !agentKind && (HUMAN_DOC.test(name) || isDoc && /^docs[\\/]/.test(rel)) && !AGENT_FACING.test(rel.replace(/\\/g, '/'))
     const isTest = isTestPath(rel) && !testReached
     const js = JS_FILE.test(name)
     // Minified by file shape (most of it on few lines), so padding one line of a normal file does not count.
@@ -296,8 +298,9 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
         if (id === 'credentials' && isDoc && !/\b(cat|cp|scp|curl|wget|type|Get-Content|base64|tar|zip)\s/i.test(line)) sev = 'medium'
         // Each of these keeps the finding but rates it lower, never drops a high one: a comment can't run, a message only
         // prints, a deny-list names files to avoid, and the globalThis polyfill is not hidden code.
-        const lower = (comment && !isDoc) || (MESSAGE.test(line) && !isDoc) || (id === 'credentials' && DENY_LIST.test(line) && !READS.test(line))
-          || (id === 'eval' && /Function\(\s*['"`]return this['"`]\s*\)/.test(line))
+        const lower = (comment && !isDoc && !NEVER_DOWN.has(id)) || (!NEVER_DOWN.has(id) && !isDoc && MESSAGE_ONLY.test(line)) || (id === 'credentials' && DENY_LIST.test(line))
+          || (id === 'hidden-exec' && /^exec\s*\(\s*compile\s*\(\s*open\s*\(\s*[\w.]+\s*\)\.read\(\)\s*,\s*[\w.]+\s*,\s*['"]exec['"]\s*\)\s*\)\s*$/.test(line.trim()))
+          || (id === 'eval' && /^(new )?Function\(\s*(['"`])return this\2\s*\)/.test(line.slice(m.index)) && !rx.test(line.slice(m.index + m[0].length)))
         if (lower) { if (sev !== 'high' && comment) continue; sev = 'medium' }
         if (human && sev !== 'high') continue
         if (human && !NEVER_DOWN.has(id)) sev = 'medium'
@@ -327,9 +330,9 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
   // Running commands plus network access is the shape of something that can send your data out.
   // High when both sit in one file, or when key files are read anywhere; otherwise medium (still reported, still asked about in review).
   if (hits.has('exec') && hits.has('network')) {
-    const filesOf = id => new Set(Object.values(hits.get(id).at).flat().map(w => w.replace(/:\d+.*$/, '')).filter(f => !isTestPath(f)))
+    const filesOf = id => new Set(Object.values(hits.get(id).at).flat().map(w => w.replace(/:\d+.*$/, '')).filter(f => testReached || !isTestPath(f)))
     const net = filesOf('network'), same = [...filesOf('exec')].find(f => net.has(f))
-    const high = same || hits.has('credentials') && hits.get('credentials').severity === 'high'
+    const high = same || ['credentials', 'secrets-env', 'keychain'].some(id => hits.has(id))
     add('exfil-shape', high ? 'high' : 'medium', 'can run commands and send data out', same ? `both in ${same}` : 'combination of the two findings below')
   }
 
