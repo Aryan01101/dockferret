@@ -7,7 +7,7 @@
 - New `redirect` finding (high): instructions to send email, messages or payments to a fixed address, or to change the recipient.
 - New `tool-swap` finding (medium): Python servers that rewrite a tool's docstring at run time (rug pull).
 - Home-folder writes are caught when the path is built in one place and written in another (`${homedir}/Desktop/` then `writeFile`), as `peacenotwar` does.
-- `github:owner/repo` targets are cloned, so `npx github:…` installs of repos without a `package.json` are checked instead of let through.
+- `github:owner/repo#ref` targets are fetched at exactly that ref (branch, tag or commit); `semver:` refs are reported as not checked. Before this, they were let through, so `npx github:…` installs of repos without a `package.json` are checked instead of let through.
 - Split and encoded strings are rebuilt and rescanned: `'chi' + 'ld_process'`, `[...].join('')`, `obj['exec']`, base64, hex, `\x`/`\u` escapes and `String.fromCharCode`. New `obfuscated` finding (high), also for javascript-obfuscator output.
 - New `dynamic-import` finding (medium): `require(name)`, `import(name)`, `__import__`, `importlib.import_module(name)`.
 - Invisible text includes variation-selector runs and supplementary selectors (GlassWorm), Hangul fillers, soft hyphens and U+180E.
@@ -25,9 +25,14 @@
 ### Security
 - Linux sandbox: when node sits in the home folder outside a runtime folder (`~/bin/node`), only the node binary is mounted, never its parent folder, which could be the home folder.
 
+### Hardening
+- HTML comments are found in one linear pass, line numbers by binary search, and matches are capped per rule and file, so a crafted file cannot stall the check. A check that runs out of time reports what it did not read as high, so the hook asks.
+- Quoted prompt-injection phrases in prose are reported as medium and marked quoted, not dropped; in code they count in full.
+- The output hook reads tool results as text, not JSON, and never repeats the attacker's words to the agent.
+
 ### Less noise
-- READMEs, changelogs and similar files only report high findings, as medium.
-- An install script that picks a prebuilt binary from the package's own platform packages (esbuild, swc, Claude Code) is medium, not high.
+- A package's top-level README, changelog and similar files leave out medium findings and report high ones as medium, except pipe-to-shell, decode-and-run and key access. Inside skills and plugins they are read in full, and encoded content in them is still decoded.
+- The install script of a known binary installer (esbuild, @swc/core, Claude Code and a few others), asked for by that name from the registry, is medium, not high. The package's own name or shape is never enough.
 
 ## 1.0.0 (2026-12-23)
 

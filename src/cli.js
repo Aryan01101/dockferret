@@ -43,7 +43,7 @@ try {
   else if (cmd === 'check' && target) {
     const { dir, source, registry, cleanup } = resolveTarget(target)
     try {
-      const r = scanDir(dir, { registry })
+      const r = scanDir(dir, { registry, target })
       console.log(render(format, target, source, r).replace(/\n$/, ''))
       process.exitCode = r.verdict === 'review first' ? 2 : 0
     } finally { cleanup() }

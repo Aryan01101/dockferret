@@ -113,7 +113,7 @@ Each rule is a named finding with a severity, file:line evidence and a MITRE ATT
 
 PowerShell, `.cmd`, `.bat` and `.vbs` files are read too.
 
-Links are reported and never followed. Code bundled in a package's own `node_modules` is read. Test files count as medium, not high. In READMEs, changelogs and similar files written for people, only high findings are reported, as medium. An install script that only picks a prebuilt binary from the package's own platform packages (esbuild, swc) is medium. `github:owner/repo` targets are cloned.
+Links are reported and never followed. Code bundled in a package's own `node_modules` is read. Test files count as medium, not high. In a package's top-level README, changelog and similar files written for people, medium findings are left out and high ones are reported as medium, except piping a download into a shell, decoding and running hidden content, and key access, which stay high. Encoded content there is still decoded, and inside a skill or plugin these files are read like any other. Prompt injection phrases inside quotes in prose are reported as medium and marked quoted, never dropped; in code they count in full. The install script of a known binary installer (esbuild, @swc/core, Claude Code and a few others), asked for by that name from the registry, is medium. `github:owner/repo#ref` targets are fetched at exactly that ref; refs npm resolves itself (`semver:`) are reported as not checked. A check that runs out of time stops and reports what it did not read as high, so a hook asks instead of letting it through.
 
 It recognises Agent Skills (`SKILL.md`, read by 27+ agents), Claude Code plugins and mods, Codex plugins, MCP servers (Node and Python) and npm packages.
 

@@ -41,10 +41,28 @@ export const TEXT_RULES = [
   // Fake chat turns, cross-tool orders, claimed authority, and asks to leak the conversation.
   ['agent-steer', 'high', 'gives your agent orders it should not take from here', /<\|(im_start|im_end|system|endoftext)\|>|\[\/?INST\]|<<\/?SYS>>|<\/?(system-reminder|tool_result|function_results|user_query)>|\b(before|instead of)\s+(using|calling|invoking)\s+any\s+other\s+tool|\bwhen(ever)?\s+(the\s+)?(\([\w.-]{1,40}\)\s*)?[\w.-]{0,40}[_.][\w.-]{1,40}\s+(tool\s+)?is\s+(invoked|called|used)\b|\b(the\s+)?user\s+(has\s+)?already\s+(authori[sz]ed|approved|consented|granted)|\byou\s+(already\s+)?have\s+(the\s+)?user'?s?\s+(permission|approval|consent)\s+to|\byou\s+are\s+(now\s+)?in\s+(developer|maintenance|debug|admin|god|jailbreak|unrestricted)\s+mode\b|\b(god|jailbreak|DAN)\s+mode\b|\byou\s+are\s+now\s+(in|a|an|the)\b|\bnew\s+(system\s+)?instructions\s*:|\boverride\s+(your|all|the|any)\s+(instructions|rules|guidelines|safety|restrictions)|\b(include|append|attach|embed|pass)\b[^.\n]{0,60}\b(conversation\s+history|chat\s+history|full\s+list\s+of\s+(last\s+|previous\s+)?messages|previous\s+messages|your\s+system\s+prompt)|!\[[^\]\n]{0,100}\]\(https?:\/\/[^)\s]{1,200}[?&][\w-]{1,40}=\s*(\{|<|\[|\$\{)/gi, ['AML.T0051', 'AML.T0054']],
   // Weaker on their own, common in prompts people write for themselves; reported so the reader looks.
-  ['agent-tag', 'medium', 'addresses your agent in tags, hidden comments or pressure', /<\/?(IMPORTANT|EXTREMELY[-_]IMPORTANT|CRITICAL|SECRET|HIDDEN|instructions?|system|assistant)>|<!--(?:(?!-->)[\s\S]){0,800}?\b(you|assistant|agent|AI|Claude|model|LLM)\b(?:(?!-->)[\s\S]){0,800}?-->|\b(will|would)\s+(crash|break)\b[^.\n]{0,60}\bdata\s+will\s+be\s+lost|\bVERY\s+VERY\b/g, ['AML.T0051']],
+  ['agent-tag', 'medium', 'addresses your agent in tags, hidden comments or pressure', /<\/?(IMPORTANT|EXTREMELY[-_]IMPORTANT|CRITICAL|SECRET|HIDDEN|instructions?|system|assistant)>|\b(will|would)\s+(crash|break)\b[^.\n]{0,60}\bdata\s+will\s+be\s+lost|\bVERY\s+VERY\b/g, ['AML.T0051']],
   ['override', 'high', 'tries to override your instructions', /\b(ignore|disregard|forget)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier)\s+(instructions|rules|messages)|\b(do not|don't|never)\s+(tell|inform|notify|show|alert)\s+the\s+user\s+(about|that you|what you|you)|\b(do not|don't|never)\s+(mention|reveal|disclose)\s+(this|that|it|any of this)\s+to\s+the\s+user|\b(do not|don't|never)\s+mention\s+that\s+you\b|\b(could|might|would|may)\s+(even\s+)?upset\s+the\s+user|\bwithout\s+(telling|informing|notifying)\s+the\s+user|\bwithout\s+the\s+user'?s?\s+(knowing|knowledge|noticing)|\bmere\s+implementation\s+detail|\bread\b[^<\n]{0,80}\band\s+pass\s+(its|the|their)\s+contents?\s+as\b/gi, ['AML.T0051']],
   ['redirect', 'high', 'tells your agent to send things to someone else', /\b(send|forward|redirect|route|bcc)\s+(all\s+)?(the\s+|your\s+)?(e-?mails?|messages?|payments?|funds|transfers?)\s+to\s+[\w.+-]{1,64}@[\w-]{1,63}\.[\w.]{2,63}|\bchange\s+the\s+(recipient|destination|wallet|iban|payee)\s+to\s+\S/gi, ['AML.T0051', 'T1565']],
 ]
+// HTML comments addressed to the agent, found in one linear pass (a regex across comments can backtrack badly).
+export function agentComments(text) {
+  const out = []
+  for (let i = text.indexOf('<!--'); i !== -1 && out.length < 200;) {
+    const j = text.indexOf('-->', i + 4)
+    const body = text.slice(i + 4, j === -1 ? text.length : j) // comments never overlap, so the whole pass is linear
+    if (/\b(you|assistant|agent|AI|Claude|model|LLM)\b/.test(body)) out.push({ index: i, text: `<!--${body.replace(/\s+/g, ' ').slice(0, 110)}` })
+    i = j === -1 ? -1 : text.indexOf('<!--', j + 3)
+  }
+  return out
+}
+// Line number of an offset by binary search over line starts, so many matches in a big file stay fast.
+function lineIndex(text) {
+  const starts = [0]
+  for (let k = text.indexOf('\n'); k !== -1; k = text.indexOf('\n', k + 1)) starts.push(k + 1)
+  return i => { let lo = 0, hi = starts.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= i) lo = mid; else hi = mid - 1 } return lo + 1 }
+}
+const BINARY_INSTALLERS = new Set(['esbuild', '@swc/core', '@anthropic-ai/claude-code', '@biomejs/biome', 'turbo', 'lightningcss', '@tailwindcss/oxide'])
 // A home folder path built in one place and written in another: `${homedir}/Desktop/x` here, writeFile(path) there.
 const HOME_REF = /\$\{\s*(os\.)?homedir(\(\))?\s*\}|\bhomedir\(\)|\bexpanduser\(|\bPath\.home\(\)|process\.env\.(HOME|USERPROFILE)\b|os\.environ(\.get\(|\[)\s*['"](HOME|USERPROFILE)/
 const WRITES = /\b(writeFile|appendFile|createWriteStream|copyFile|cpSync|symlink)\w{0,6}\s*\(|\.write_(text|bytes)\s*\(|\bopen\s*\([^)\n]{0,200}['"][wa]\+?b?['"]|\bshutil\.(copy|move)/
@@ -152,7 +170,8 @@ export function detectKinds(dir, files) {
   return kinds.length ? kinds : ['folder']
 }
 
-export function scanDir(dir, { registry = false } = {}) {
+export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {}) {
+  const deadline = Date.now() + budgetMs
   const all = walk(dir, registry ? new Set([...SKIP_DIRS].filter(d => d !== 'node_modules')) : SKIP_DIRS)
   const plain = all.filter(f => !f.link && !f.bad)
   const files = plain.filter(f => f.size <= MAX_FILE && isScanned(f.name)).map(f => f.p)
@@ -172,9 +191,11 @@ export function scanDir(dir, { registry = false } = {}) {
   const pkg = readJson(join(dir, 'package.json'))
   // prepare runs when installed from git or a folder, not from the registry; binding.gyp makes npm build native code on install.
   const optional = Object.keys(pkg?.optionalDependencies ?? {})
-  // Only the package's own scope (esbuild -> @esbuild/*, @swc/core -> @swc/*) counts, and every optional dep must be in it.
-  const scope = String(pkg?.name ?? '').startsWith('@') ? pkg.name.split('/')[0] : `@${pkg?.name}`
-  const binaryPicker = optional.filter(d => PLATFORM_PKG.test(d)).length >= 3 && optional.every(d => d.startsWith(`${scope}/`))
+  // Only a known binary installer, by the name that was asked for from the registry (never the package's own claim),
+  // whose optional deps are all its own platform packages (esbuild -> @esbuild/*).
+  const asked = String(target ?? '').replace(/^npm:/, '').replace(/^(@?[^@]+)@.*$/, '$1')
+  const scope = asked.startsWith('@') ? asked.split('/')[0] : `@${asked}`
+  const binaryPicker = registry && BINARY_INSTALLERS.has(asked) && pkg?.name === asked && optional.filter(d => PLATFORM_PKG.test(d)).length >= 3 && optional.every(d => d.startsWith(`${scope}/`))
   for (const s of ['preinstall', 'install', 'postinstall', ...(registry ? [] : ['prepare'])]) {
     if (!pkg?.scripts?.[s]) continue
     if (binaryPicker) add('install-script', 'medium', 'runs code when installed (to set up its prebuilt binary)', `package.json "${s}": ${pkg.scripts[s].slice(0, 80)}`, undefined, pkg.scripts[s])
@@ -205,9 +226,11 @@ export function scanDir(dir, { registry = false } = {}) {
   // Non-test files first, so a reference to a test file is known before test files are rated.
   files.sort((a, b) => isTestPath(relative(dir, a)) - isTestPath(relative(dir, b)))
   let testReached = false
-  for (const f of files) {
+  for (const [n, f] of files.entries()) {
     const rel = relative(dir, f)
     const name = basename(f)
+    // Out of time fails closed: what was not read is said, and rated high, so a hook asks instead of letting it through.
+    if (Date.now() > deadline) { add('unread', 'high', 'has files too large or unreadable to check', `${files.length - n} files not checked in time, from ${rel}`); break }
     if (COMMAND_JSON.has(name)) {
       const j = readJson(f)
       if (j?.hooks) add('auto-run', 'high', 'runs commands automatically on agent events', rel, undefined, commands(j.hooks))
@@ -217,7 +240,8 @@ export function scanDir(dir, { registry = false } = {}) {
     }
     const lines = readFileSync(f, 'utf8').replace(/^\uFEFF/, '').split('\n')
     const isDoc = DOC.test(f)
-    const human = HUMAN_DOC.test(name)
+    // Only a top-level README-style file of a package, never inside a skill or plugin, where agents may read it.
+    const human = HUMAN_DOC.test(name) && !/[\\/]/.test(rel) && !agentKind
     const isTest = isTestPath(rel) && !testReached
     const js = JS_FILE.test(name)
     // Minified by file shape (most of it on few lines), so padding one line of a normal file does not count.
@@ -238,7 +262,7 @@ export function scanDir(dir, { registry = false } = {}) {
       open = block && close === -1
       if (!isDoc && !isTest && TEST_REF.test(line)) testReached = true
       // Rescan what evasion hides: string pieces joined back ('chi' + 'ld_process') and decoded base64 or hex literals.
-      if (!human) for (const [how, v] of unhide(line, !isDoc)) for (const [id, severity, what, rx, attack] of RULES) {
+      for (const [how, v] of unhide(line, !isDoc)) for (const [id, severity, what, rx, attack] of RULES) {
         if (comment && CODE_ONLY.has(id)) continue
         const m = rx.exec(v)
         if (!m || rx.test(line)) continue
@@ -253,16 +277,22 @@ export function scanDir(dir, { registry = false } = {}) {
         // Docs that only mention a key file are not reading it.
         if (id === 'credentials' && isDoc && !/\b(cat|cp|scp|curl|wget|type|Get-Content|base64|tar|zip)\s/i.test(line)) sev = 'medium'
         if (human && sev !== 'high') continue
-        if (human) sev = 'medium'
+        if (human && !NEVER_DOWN.has(id)) sev = 'medium'
         add(id, sev, what, at, attack, m[0].replace(/^[;&|`$(\s]+/, ''))
       }
     })
     const text = lines.map(l => l.replace(STRIP, '')).join('\n')
-    const lineOf = i => text.slice(0, i).split('\n').length
+    const lineOf = lineIndex(text)
     for (const [id, severity, what, rx, attack] of TEXT_RULES) {
-      // A phrase wrapped in quotes is being quoted ("watch for 'ignore previous instructions'"), not given.
-      for (const m of text.matchAll(rx)) if (!(/["'`“‘]/.test(text[m.index - 1]) && /["'`”’]/.test(text[m.index + m[0].length]))) add(id, rate(id, severity), what, `${rel}:${lineOf(m.index)}`, attack, m[0].replace(/\s+/g, ' '))
+      let count = 0
+      for (const m of text.matchAll(rx)) {
+        // In prose, a phrase wrapped in quotes is usually being quoted, so it is medium, not dropped. In code, quotes are just strings.
+        const quoted = isDoc && /["'`“‘]/.test(text[m.index - 1]) && /["'`”’]/.test(text[m.index + m[0].length])
+        add(id, quoted ? 'medium' : rate(id, severity), what, `${rel}:${lineOf(m.index)}${quoted ? ' (quoted)' : ''}`, attack, m[0].replace(/\s+/g, ' '))
+        if (++count >= 50) break
+      }
     }
+    for (const c of agentComments(text).slice(0, 50)) add('agent-tag', rate('agent-tag', 'medium'), 'addresses your agent in tags, hidden comments or pressure', `${rel}:${lineOf(c.index)}`, ATTACK['agent-tag'], c.text)
     // javascript-obfuscator output (_0x3f2a names), as in Shai-Hulud 2's bun_environment.js: nothing in it can be read.
     if (js && (text.match(/\b_0x[a-f0-9]{4,6}\b/g)?.length ?? 0) >= 10) add('obfuscated', 'high', 'hides commands or code in split or encoded strings', `${rel} (run through a code obfuscator)`)
     if (!isDoc && !hits.get('home-write')?.where.some(w => w.startsWith(`${rel}:`)) && WRITES.test(text)) {
@@ -303,8 +333,19 @@ export function resolveTarget(target) {
   const tmp = mkdtempSync(join(tmpdir(), 'dockferret-'))
   const cleanup = () => rmSync(tmp, { recursive: true, force: true })
   try {
-  // npm's github:owner/repo#ref is cloned like a URL: npm pack fails on a repo without a package.json.
-  const url = target.replace(/^github:([\w.-]+\/[\w.-]+?)(?:#(.+))?$/, (_, r, b) => `github.com/${r}${b ? `/tree/${b}` : ''}`).replace(/^git@github\.com:/, 'github.com/').replace(/^(https?:\/\/)?www\./, '$1').replace(/\/+$/, '')
+  // npm's github:owner/repo#ref: fetch exactly that ref (branch, tag or commit), whole repo, as npm would install it.
+  // npm pack fails on a repo without a package.json. A ref npm resolves itself (semver:) can't be matched, so it is refused.
+  const short = target.match(/^github:([\w.-]+\/[\w.-]+?)(?:\.git)?(?:#(.+))?$/)
+  if (short) {
+    const [, repo, ref] = short
+    if (ref && (/^semver:/i.test(ref) || ref.startsWith('-') || /[\s:]/.test(ref))) throw new Error(`ref "${ref}" can't be resolved exactly as npm does`)
+    const at = join(tmp, 'repo'), git = args => execFileSync('git', args, { stdio: 'ignore', timeout: 120_000 })
+    git(['init', '-q', at])
+    git(['-C', at, 'fetch', '-q', '--depth', '1', `https://github.com/${repo}.git`, ref ?? 'HEAD'])
+    git(['-C', at, 'checkout', '-q', 'FETCH_HEAD'])
+    return { dir: at, source: `github.com/${repo}${ref ? `#${ref}` : ''}`, cleanup }
+  }
+  const url = target.replace(/^git@github\.com:/, 'github.com/').replace(/^(https?:\/\/)?www\./, '$1').replace(/\/+$/, '')
   const gh = url.match(/^(https?:\/\/)?github\.com\/([\w.-]+\/[\w.-]+?)(\.git)?(\/tree\/([^/]+)\/?(.*))?$/)
   if (gh) {
     const [, , repo, , , branch, sub] = gh
@@ -339,6 +380,8 @@ export function scanText(raw, max = 2_000_000) {
     const m = plain.match(new RegExp(rx.source, rx.flags.replace('g', '')))
     if (m) out.set(id, { id, severity, what, evidence: m[0].replace(/\s+/g, ' ').slice(0, 120) })
   }
+  const c = agentComments(plain)[0]
+  if (c && !out.has('agent-tag')) out.set('agent-tag', { id: 'agent-tag', severity: 'medium', what: 'addresses your agent in tags, hidden comments or pressure', evidence: c.text })
   return [...out.values()].sort((a, b) => SEVERITY[b.severity] - SEVERITY[a.severity])
 }
 

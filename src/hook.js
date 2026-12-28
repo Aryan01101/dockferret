@@ -135,7 +135,7 @@ function check(target) {
   if (hit && Date.now() - hit.at < DAY) return hit.r
   const { dir, registry, cleanup } = resolveTarget(target)
   try {
-    const { verdict, findings } = scanDir(dir, { registry })
+    const { verdict, findings } = scanDir(dir, { registry, target })
     const r = { verdict, findings: findings.filter(f => f.severity !== 'info').map(f => `${f.what} (${f.where[0]})`) }
     cache[target] = { at: Date.now(), r }
     writeJson(CACHE, cache)

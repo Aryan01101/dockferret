@@ -34,7 +34,7 @@ export async function serve(version) {
   }, async ({ target, format = 'text' }) => {
     try {
       const { dir, source, registry, cleanup } = resolveTarget(target)
-      try { return text(render(format, target, source, scanDir(dir, { registry }))) } finally { cleanup() }
+      try { return text(render(format, target, source, scanDir(dir, { registry, target }))) } finally { cleanup() }
     } catch (e) { return fail(e) }
   })
 
