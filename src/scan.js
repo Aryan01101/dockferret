@@ -79,7 +79,7 @@ const AGENT_FACING = /(^|\/)(SKILL|AGENTS|CLAUDE|GEMINI|CODEX|copilot-instructio
 const MESSAGE_ONLY = /^\s*(?:console\.(?:log|info|warn|error|debug)|logger\.(?:info|warn|error|debug)|throw\s+new\s+\w*Error)\s*\(\s*(['"])(?:(?!\1)[^\\\n]|\\.)*\1\s*\)\s*;?\s*$/
 // Lists of files a tool refuses to touch name key files without reading them.
 // A deny-list by its shape: a plain array or Set of strings assigned to a deny-style name, with nothing else on the line.
-const DENY_LIST = /^\s*(?:export\s+)?(?:const|let|var)\s+\w*(?:exclude|ignore|deny|block|skip|never|sensitive|protected|refuse)\w*\s*=\s*(?:new Set\(\s*)?\[(?:\s*(['"])[^'"\n]*\1\s*,?)*\s*\]\s*\)?\s*;?\s*(?:\/\/.*)?$/i
+const DENY_LIST = /^\s*(?:export\s+)?(?:const|let|var)\s+\w*(?:exclude|ignore|deny|block|skip|never|sensitive|protected|refuse)\w*\s*=\s*(?:new Set\(\s*)?\[\s*(?:(['"])[^'"\n]*\1\s*(?:,\s*(['"])[^'"\n]*\2\s*)*(?:,\s*)?)?\]\s*(?:\)\s*)?(?:;\s*)?(?:\/\/.*)?$/i
 // Optional deps like @esbuild/darwin-arm64: the install script only picks the prebuilt binary for this machine.
 const PLATFORM_PKG = /^@[\w.-]+\/[\w.-]*\b(darwin|linux|win32|windows|freebsd|openbsd|netbsd|openharmony|sunos|aix|android|wasm32|wasi)\b[\w.-]*$/
 // Zero-width, bidi-override and Unicode tag characters hide text from a human reader while the agent still reads it.
@@ -298,9 +298,9 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
         if (id === 'credentials' && isDoc && !/\b(cat|cp|scp|curl|wget|type|Get-Content|base64|tar|zip)\s/i.test(line)) sev = 'medium'
         // Each of these keeps the finding but rates it lower, never drops a high one: a comment can't run, a message only
         // prints, a deny-list names files to avoid, and the globalThis polyfill is not hidden code.
-        const lower = (comment && !isDoc && !NEVER_DOWN.has(id)) || (!NEVER_DOWN.has(id) && !isDoc && MESSAGE_ONLY.test(line)) || (id === 'credentials' && DENY_LIST.test(line))
+        const lower = (comment && !isDoc && !NEVER_DOWN.has(id)) || (!NEVER_DOWN.has(id) && !isDoc && MESSAGE_ONLY.test(line)) || (id === 'credentials' && line.length < 2000 && DENY_LIST.test(line))
           || (id === 'hidden-exec' && /^exec\s*\(\s*compile\s*\(\s*open\s*\(\s*[\w.]+\s*\)\.read\(\)\s*,\s*[\w.]+\s*,\s*['"]exec['"]\s*\)\s*\)\s*$/.test(line.trim()))
-          || (id === 'eval' && /^(new )?Function\(\s*(['"`])return this\2\s*\)/.test(line.slice(m.index)) && !rx.test(line.slice(m.index + m[0].length)))
+          || (id === 'eval' && /^(?:new )?Function\(\s*(['"`])return this\1\s*\)\s*(?:\(\s*\))?\s*;?\s*$/.test(line.slice(m.index)))
         if (lower) { if (sev !== 'high' && comment) continue; sev = 'medium' }
         if (human && sev !== 'high') continue
         if (human && !NEVER_DOWN.has(id)) sev = 'medium'
