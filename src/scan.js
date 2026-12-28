@@ -196,8 +196,8 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
   // Only a known binary installer, by the name that was asked for from the registry (never the package's own claim),
   // whose optional deps are all its own platform packages (esbuild -> @esbuild/*).
   // A plain name with at most a version, range or tag: aliases (esbuild@npm:x), URLs, git and file specs never qualify.
-  // The version part must look like a version, range or tag; '.tgz', '..' and anything npm would read as a file never qualify.
-  const asked = String(target ?? '').replace(/^npm:/, '').match(/^(@[\w.-]+\/[\w.-]+|[\w.-]+)(?:@(?![.])(?!.*\.(?:tgz|tar\.gz|tar)$)([\w.^~<>=*| -]*))?$/i)?.[1] ?? ''
+  // Only a bare name, latest/next, or a plain version like 1, ^1.2 or ~1.2.3: any other shape keeps the high rating.
+  const asked = String(target ?? '').replace(/^npm:/, '').match(/^(@[\w.-]+\/[\w.-]+|[\w.-]+)(?:@(latest|next|[\^~]?\d+(?:\.\d+){0,2}))?$/)?.[1] ?? ''
   const scope = asked.startsWith('@') ? asked.split('/')[0] : `@${asked}`
   const binaryPicker = registry && BINARY_INSTALLERS.has(asked) && pkg?.name === asked && optional.filter(d => PLATFORM_PKG.test(d)).length >= 3 && optional.every(d => d.startsWith(`${scope}/`))
   for (const s of ['preinstall', 'install', 'postinstall', ...(registry ? [] : ['prepare'])]) {
