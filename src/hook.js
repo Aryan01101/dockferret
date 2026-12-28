@@ -158,7 +158,8 @@ export function decide(command) {
       level = Math.max(level, RANK[r.verdict])
       lines.push(`${t}: ${r.verdict}${r.findings.length ? ` — ${r.findings.slice(0, 4).join('; ')}` : ''}`)
     } catch (e) {
-      level = Math.max(level, 1) // never pass silently: the agent and user at least see the note
+      // Never pass silently. A target that can't be pinned to what will really install (an ambiguous git ref) is asked about.
+      level = Math.max(level, e.code === 'UNVERIFIABLE' ? 2 : 1)
       lines.push(`${t}: could not be checked (${e.message.split('\n')[0].slice(0, 100)})`)
     }
   }
@@ -191,19 +192,23 @@ export function respond(agent, d) {
 
 // After a tool ran: prompt injection in what it returned (a web page, an issue, a file, an MCP result) reaches the agent
 // next, so the agent is told before it reads on, and the user sees it too. The output itself is never changed.
+class Key { constructor(k) { this.k = k } }
+
 export function inspectOutput(e) {
   // DockFerret's own report quotes the injection it found as evidence; flagging that would only confuse.
   if (String(e.tool_name ?? '').startsWith('mcp__dockferret__')) return {}
   // The decoded strings, not their JSON: JSON turns line breaks into "\n", which hides phrases that wrap across lines.
   // Every string, at any depth, with no recursion to overflow. Keys are read on their own, so they never split a value's phrase.
-  const values = [], keys = [], stack = [e.tool_response]
+  // Three readings in document order: values alone, keys alone, and keys interleaved with values, so no layout splits a phrase.
+  const values = [], keys = [], mixed = [], stack = [e.tool_response]
   while (stack.length) {
     const v = stack.pop()
-    if (typeof v === 'string') values.push(v)
-    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v).reverse()) { if (!Array.isArray(v)) keys.push(k); stack.push(x) }
+    if (typeof v === 'string') { values.push(v); mixed.push(v) }
+    else if (v instanceof Key) { keys.push(v.k); mixed.push(v.k) }
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v).reverse()) { stack.push(x); if (!Array.isArray(v)) stack.push(new Key(k)) }
   }
   const seen = new Set()
-  const found = [...scanText(values.join('\n')), ...scanText(keys.join('\n'))].filter(f => !seen.has(f.id) && seen.add(f.id))
+  const found = [values, keys, mixed].flatMap(t => scanText(t.join('\n'))).filter(f => !seen.has(f.id) && seen.add(f.id))
   if (!found.length) return {}
   // The agent gets only our fixed wording: quoting the attacker's text here would hand it a trusted channel.
   const kinds = [...new Set(found.map(f => f.what))].join('; ')

@@ -337,14 +337,15 @@ export function within(base, dir) {
 
 // One exact commit for npm's github:owner/repo#ref: a full commit id, or a name that is exactly one branch or one tag.
 // Anything else (short ids, pull/N, refs/..., semver:, a name that is both a branch and a tag) is refused, never guessed.
-export function resolveRef(url, ref, lsRemote = u => execFileSync('git', ['ls-remote', u], { encoding: 'utf8', timeout: 60_000 })) {
+const unverifiable = msg => Object.assign(new Error(msg), { code: 'UNVERIFIABLE' })
+export function resolveRef(url, ref, lsRemote = (u, r) => execFileSync('git', ['ls-remote', u, ...(r ? [`refs/heads/${r}`, `refs/tags/${r}`, `refs/tags/${r}^{}`] : ['HEAD'])], { encoding: 'utf8', timeout: 60_000, maxBuffer: 16 << 20 })) {
   if (ref && /^[0-9a-f]{40}$/i.test(ref)) return ref.toLowerCase()
-  if (ref && !/^[A-Za-z0-9][\w.\/-]{0,200}$/.test(ref) || /^(refs|heads|tags|pull)\//.test(ref ?? '') || /\.\.|\/\/|\.lock$/.test(ref ?? '')) throw new Error(`ref "${ref}" can't be resolved exactly as npm does`)
-  const refs = new Map(lsRemote(url).trim().split('\n').map(l => l.split('\t').reverse()))
+  if (ref && !/^[A-Za-z0-9][\w.\/-]{0,200}$/.test(ref) || /^(refs|heads|tags|pull)\//.test(ref ?? '') || /\.\.|\/\/|\.lock$/.test(ref ?? '')) throw unverifiable(`ref "${ref}" can't be resolved exactly as npm does`)
+  const refs = new Map(lsRemote(url, ref).trim().split('\n').map(l => l.split('\t').reverse()))
   if (!ref) { const head = refs.get('HEAD'); if (!head) throw new Error('no default branch'); return head }
   const branch = refs.get(`refs/heads/${ref}`), tag = refs.get(`refs/tags/${ref}^{}`) ?? refs.get(`refs/tags/${ref}`)
-  if (branch && tag) throw new Error(`ref "${ref}" is both a branch and a tag`)
-  if (!branch && !tag) throw new Error(`ref "${ref}" is not a branch, tag or full commit id`)
+  if (branch && tag) throw unverifiable(`ref "${ref}" is both a branch and a tag`)
+  if (!branch && !tag) throw unverifiable(`ref "${ref}" is not a branch, tag or full commit id`)
   return branch ?? tag
 }
 
@@ -385,7 +386,7 @@ export function resolveTarget(target) {
   return { dir: join(tmp, 'package'), source: `npm:${name}`, registry: true, cleanup }
   } catch (e) {
     cleanup()
-    throw new Error(`couldn't fetch ${target}: ${e.message.split('\n')[0]}`)
+    throw Object.assign(new Error(`couldn't fetch ${target}: ${e.message.split('\n')[0]}`), { code: e.code === 'UNVERIFIABLE' ? e.code : undefined })
   }
 }
 
