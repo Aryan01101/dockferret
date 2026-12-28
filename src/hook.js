@@ -195,7 +195,10 @@ export function inspectOutput(e) {
   // DockFerret's own report quotes the injection it found as evidence; flagging that would only confuse.
   if (String(e.tool_name ?? '').startsWith('mcp__dockferret__')) return {}
   // The decoded strings, not their JSON: JSON turns line breaks into "\n", which hides phrases that wrap across lines.
-  const strings = (v, depth = 0) => typeof v === 'string' ? [v] : v && typeof v === 'object' && depth < 20 ? Object.values(v).flatMap(x => strings(x, depth + 1)) : []
+  // Keys too (a payload can sit in a key), and anything nested deeper than 20 levels is read whole rather than dropped.
+  const strings = (v, depth = 0) => typeof v === 'string' ? [v] : v && typeof v === 'object'
+    ? (depth < 20 ? Object.entries(v).flatMap(([k, x]) => [...(Array.isArray(v) ? [] : [k]), ...strings(x, depth + 1)]) : [JSON.stringify(v)])
+    : []
   const found = scanText(strings(e.tool_response).join('\n'))
   if (!found.length) return {}
   // The agent gets only our fixed wording: quoting the attacker's text here would hand it a trusted channel.
