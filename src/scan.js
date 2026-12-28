@@ -78,8 +78,10 @@ const AGENT_FACING = /(^|\/)(SKILL|AGENTS|CLAUDE|GEMINI|CODEX|copilot-instructio
 // Only a whole line that is one message call with a plain string: anything else on the line keeps full weight.
 const MESSAGE_ONLY = /^\s*(?:console\.(?:log|info|warn|error|debug)|logger\.(?:info|warn|error|debug)|throw\s+new\s+\w*Error)\s*\(\s*(['"])(?:(?!\1)[^\\\n]|\\.)*\1\s*\)\s*;?\s*$/
 // Lists of files a tool refuses to touch name key files without reading them.
+// A file that reads files or uses the network could use a "deny-list" as a target list instead.
+const FILE_IO = /\b(readFile\w*|createReadStream|readdir\w*|open\s*\(|fetch\s*\(|https?\.(request|get)\s*\(|axios|XMLHttpRequest|WebSocket|net\.connect|requests\.(get|post)|urllib|cat\s)/
 // A deny-list by its shape: a plain array or Set of strings assigned to a deny-style name, with nothing else on the line.
-const DENY_LIST = /^\s*(?:export\s+)?(?:const|let|var)\s+\w*(?:exclude|ignore|deny|block|skip|never|sensitive|protected|refuse)\w*\s*=\s*(?:new Set\(\s*)?\[\s*(?:(['"])[^'"\n]*\1\s*(?:,\s*(['"])[^'"\n]*\2\s*)*(?:,\s*)?)?\]\s*(?:\)\s*)?(?:;\s*)?(?:\/\/.*)?$/i
+const DENY_LIST = /^\s*(?:export\s+)?(?:const|let|var)\s+\w*(?:exclude|ignore|deny|block|skip|never|sensitive|protected|refuse)\w*\s*=\s*(?:new Set\(\s*)?\[\s*(?:(['"])[^'"\n]{0,200}\1\s*(?:,\s*(['"])[^'"\n]{0,200}\2\s*){0,200}(?:,\s*)?)?\]\s*(?:\)\s*)?(?:;\s*)?(?:\/\/.*)?$/i
 // Optional deps like @esbuild/darwin-arm64: the install script only picks the prebuilt binary for this machine.
 const PLATFORM_PKG = /^@[\w.-]+\/[\w.-]*\b(darwin|linux|win32|windows|freebsd|openbsd|netbsd|openharmony|sunos|aix|android|wasm32|wasi)\b[\w.-]*$/
 // Zero-width, bidi-override and Unicode tag characters hide text from a human reader while the agent still reads it.
@@ -265,6 +267,7 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
     const minified = /\.min\.[cm]?js$/i.test(name) || lines.join('').length / (lines.filter(Boolean).length || 1) > 1000
     // Test files are shipped but not run on install; minified one-line bundles use eval/Function for codegen.
     const rate = (id, severity) => severity === 'high' && !NEVER_DOWN.has(id) && (isTest || (id === 'eval' && minified)) ? 'medium' : severity
+    const whole = lines.join('\n')
     let open = false // inside a /* block whose lines start with *
     lines.forEach((raw, i) => {
       const at = `${rel}:${i + 1}`
@@ -294,11 +297,13 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
         const m = rx.exec(line)
         if (!m) continue
         let sev = rate(id, severity)
+        // A method named eval on a call result (`f().eval`) or next to a global-object lookup is likely the real eval.
+        if (id === 'eval-method' && (/\)\s*\??\.\s*eval\s*(\?\.)?\(/.test(line) || /Function\(\s*['"`]return this['"`]\s*\)/.test(whole))) sev = rate(id, 'high')
         // Docs that only mention a key file are not reading it.
         if (id === 'credentials' && isDoc && !/\b(cat|cp|scp|curl|wget|type|Get-Content|base64|tar|zip)\s/i.test(line)) sev = 'medium'
         // Each of these keeps the finding but rates it lower, never drops a high one: a comment can't run, a message only
         // prints, a deny-list names files to avoid, and the globalThis polyfill is not hidden code.
-        const lower = (comment && !isDoc && !NEVER_DOWN.has(id)) || (!NEVER_DOWN.has(id) && !isDoc && MESSAGE_ONLY.test(line)) || (id === 'credentials' && line.length < 2000 && DENY_LIST.test(line))
+        const lower = (comment && !isDoc && !NEVER_DOWN.has(id)) || (!NEVER_DOWN.has(id) && !isDoc && MESSAGE_ONLY.test(line)) || (id === 'credentials' && line.length < 2000 && DENY_LIST.test(line) && !FILE_IO.test(whole))
           || (id === 'hidden-exec' && /^exec\s*\(\s*compile\s*\(\s*open\s*\(\s*[\w.]+\s*\)\.read\(\)\s*,\s*[\w.]+\s*,\s*['"]exec['"]\s*\)\s*\)\s*$/.test(line.trim()))
           || (id === 'eval' && /^(?:new )?Function\(\s*(['"`])return this\1\s*\)\s*(?:\(\s*\))?\s*;?\s*$/.test(line.slice(m.index)))
         if (lower) { if (sev !== 'high' && comment) continue; sev = 'medium' }
