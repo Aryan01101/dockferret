@@ -178,12 +178,14 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
   // rule id -> { id, severity, what, attack, where: ['file:line' or a note], evidence: [matched text] }
   const hits = new Map()
   const add = (id, severity, what, where, attack = ATTACK[id] ?? [], evidence) => {
-    const h = hits.get(id) ?? { id, severity, what, attack, where: [], evidence: [] }
+    // Kept per severity, so a flood of low matches can never push a high one out of the report.
+    const h = hits.get(id) ?? { id, severity, what, attack, at: { high: [], medium: [], info: [] }, ev: { high: [], medium: [], info: [] }, dropped: 0 }
     if (SEVERITY[severity] > SEVERITY[h.severity]) h.severity = severity
-    if (h.where.length < 500 && !h.where.includes(where)) h.where.push(where)
+    const at = h.at[severity], ev = h.ev[severity]
+    if (!at.includes(where)) { if (at.length < 500) at.push(where); else h.dropped++ }
     for (const x of [evidence ?? []].flat()) {
       const e = x.trim().slice(0, 120)
-      if (e && h.evidence.length < 5 && !h.evidence.includes(e)) h.evidence.push(e)
+      if (e && ev.length < 5 && !ev.includes(e)) ev.push(e)
     }
     hits.set(id, h)
   }
@@ -194,7 +196,8 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
   // Only a known binary installer, by the name that was asked for from the registry (never the package's own claim),
   // whose optional deps are all its own platform packages (esbuild -> @esbuild/*).
   // A plain name with at most a version, range or tag: aliases (esbuild@npm:x), URLs, git and file specs never qualify.
-  const asked = String(target ?? '').replace(/^npm:/, '').match(/^(@[\w.-]+\/[\w.-]+|[\w.-]+)(?:@([\w.^~<>=*| -]*))?$/)?.[1] ?? ''
+  // The version part must look like a version, range or tag; '.tgz', '..' and anything npm would read as a file never qualify.
+  const asked = String(target ?? '').replace(/^npm:/, '').match(/^(@[\w.-]+\/[\w.-]+|[\w.-]+)(?:@(?![.])(?!.*\.(?:tgz|tar\.gz|tar)$)([\w.^~<>=*| -]*))?$/i)?.[1] ?? ''
   const scope = asked.startsWith('@') ? asked.split('/')[0] : `@${asked}`
   const binaryPicker = registry && BINARY_INSTALLERS.has(asked) && pkg?.name === asked && optional.filter(d => PLATFORM_PKG.test(d)).length >= 3 && optional.every(d => d.startsWith(`${scope}/`))
   for (const s of ['preinstall', 'install', 'postinstall', ...(registry ? [] : ['prepare'])]) {
@@ -297,7 +300,7 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
     for (const c of agentComments(text).slice(0, 50)) add('agent-tag', rate('agent-tag', 'medium'), 'addresses your agent in tags, hidden comments or pressure', `${rel}:${lineOf(c.index)}`, ATTACK['agent-tag'], c.text)
     // javascript-obfuscator output (_0x3f2a names), as in Shai-Hulud 2's bun_environment.js: nothing in it can be read.
     if (js && (text.match(/\b_0x[a-f0-9]{4,6}\b/g)?.length ?? 0) >= 10) add('obfuscated', 'high', 'hides commands or code in split or encoded strings', `${rel} (run through a code obfuscator)`)
-    if (!isDoc && !hits.get('home-write')?.where.some(w => w.startsWith(`${rel}:`)) && WRITES.test(text)) {
+    if (!isDoc && !Object.values(hits.get('home-write')?.at ?? {}).flat().some(w => w.startsWith(`${rel}:`)) && WRITES.test(text)) {
       const i = lines.findIndex(l => HOME_REF.test(l))
       if (i !== -1) add('home-write', rate('home-write', 'medium'), 'writes into your home folder', `${rel}:${i + 1}`, undefined, HOME_REF.exec(lines[i])[0])
     }
@@ -307,7 +310,12 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
     add('exfil-shape', 'high', 'can run commands and send data out', 'combination of the two findings below')
   }
 
-  const findings = [...hits.values()].sort((a, b) => SEVERITY[b.severity] - SEVERITY[a.severity] || a.id.localeCompare(b.id))
+  const order = ['high', 'medium', 'info']
+  const findings = [...hits.values()].map(({ at, ev, dropped, ...h }) => ({
+    ...h,
+    where: [...order.flatMap(s => at[s]), ...(dropped ? [`${dropped} more locations not listed`] : [])],
+    evidence: order.flatMap(s => ev[s]).slice(0, 5),
+  })).sort((a, b) => SEVERITY[b.severity] - SEVERITY[a.severity] || a.id.localeCompare(b.id))
   const worst = findings.find(f => f.severity !== 'info')?.severity
   const verdict = worst === 'high' ? 'review first' : worst === 'medium' ? 'check before installing' : 'low risk'
   return { kinds, files: files.length, findings, verdict }
@@ -327,6 +335,19 @@ export function within(base, dir) {
   return dir
 }
 
+// One exact commit for npm's github:owner/repo#ref: a full commit id, or a name that is exactly one branch or one tag.
+// Anything else (short ids, pull/N, refs/..., semver:, a name that is both a branch and a tag) is refused, never guessed.
+export function resolveRef(url, ref, lsRemote = u => execFileSync('git', ['ls-remote', u], { encoding: 'utf8', timeout: 60_000 })) {
+  if (ref && /^[0-9a-f]{40}$/i.test(ref)) return ref.toLowerCase()
+  if (ref && !/^[A-Za-z0-9][\w.\/-]{0,200}$/.test(ref) || /^(refs|heads|tags|pull)\//.test(ref ?? '') || /\.\.|\/\/|\.lock$/.test(ref ?? '')) throw new Error(`ref "${ref}" can't be resolved exactly as npm does`)
+  const refs = new Map(lsRemote(url).trim().split('\n').map(l => l.split('\t').reverse()))
+  if (!ref) { const head = refs.get('HEAD'); if (!head) throw new Error('no default branch'); return head }
+  const branch = refs.get(`refs/heads/${ref}`), tag = refs.get(`refs/tags/${ref}^{}`) ?? refs.get(`refs/tags/${ref}`)
+  if (branch && tag) throw new Error(`ref "${ref}" is both a branch and a tag`)
+  if (!branch && !tag) throw new Error(`ref "${ref}" is not a branch, tag or full commit id`)
+  return branch ?? tag
+}
+
 export function resolveTarget(target) {
   if (existsSync(target)) return { dir: target, source: 'local folder', cleanup() {} }
   // A leading '-' would reach npm as an option.
@@ -340,12 +361,12 @@ export function resolveTarget(target) {
   const short = target.match(/^github:([\w.-]+\/[\w.-]+?)(?:\.git)?(?:#(.+))?$/)
   if (short) {
     const [, repo, ref] = short
-    // '%' too: npm decodes it, git would not, so the two would read different refs.
-    if (ref && (/^semver:/i.test(ref) || ref.startsWith('-') || /[\s:%]/.test(ref))) throw new Error(`ref "${ref}" can't be resolved exactly as npm does`)
+    const url = `https://github.com/${repo}.git`
+    const sha = resolveRef(url, ref)
     const at = join(tmp, 'repo'), git = args => execFileSync('git', args, { stdio: 'ignore', timeout: 120_000 })
     git(['init', '-q', at])
-    git(['-C', at, 'fetch', '-q', '--depth', '1', `https://github.com/${repo}.git`, ref ?? 'HEAD'])
-    git(['-C', at, 'checkout', '-q', 'FETCH_HEAD'])
+    git(['-C', at, 'fetch', '-q', '--depth', '1', url, sha])
+    git(['-C', at, 'checkout', '-q', sha])
     return { dir: at, source: `github.com/${repo}${ref ? `#${ref}` : ''}`, cleanup }
   }
   const url = target.replace(/^git@github\.com:/, 'github.com/').replace(/^(https?:\/\/)?www\./, '$1').replace(/\/+$/, '')
