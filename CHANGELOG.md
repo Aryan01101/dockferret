@@ -31,6 +31,10 @@
 - The output hook reads tool results as text, not JSON, and never repeats the attacker's words to the agent.
 
 ### Less noise
+- From a survey of the 50 most-downloaded MCP servers on npm ("review first" went from 23 to 16 on this build, and the 6 servers with something real to review all stay there), each change rates a finding lower and never drops a high one: matches in code comments, in log and error messages, and in deny-lists of key files are medium; a single BOM or zero-width character inside a string or regex in code is medium; `Function('return this')` is medium; package docs outside agent-facing files (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `commands/`, `agents/`, `skills/`, `prompts/`, `hooks/`) report only high capability findings, as medium, while prompt-injection rules still read them in full.
+- `exfil-shape` is high when commands and network sit in the same shipped file or key files are read; otherwise medium. Test folders inside bundled dependencies count as tests.
+- `eval` no longer matches methods named `eval` (`globalThis.eval` still counts); `exec(compile(...))` counts only when it compiles decoded or decompressed input.
+- The survey's misses are caught: `~/.claude/.credentials.json`, `gh`, Docker, kube and gcloud credential files, `security find-generic-password` called with separate arguments, and a new `keychain` finding (medium) for keychain APIs (`@napi-rs/keyring`, `keytar`, `CredRead`). The word "keychain" in text no longer counts as reading keys.
 - A package's top-level README, changelog and similar files leave out medium findings and report high ones as medium, except pipe-to-shell, decode-and-run and key access. Inside skills and plugins they are read in full, and encoded content in them is still decoded.
 - The install script of a known binary installer (esbuild, @swc/core, Claude Code and a few others), asked for by that name from the registry, is medium, not high. The package's own name or shape is never enough.
 
