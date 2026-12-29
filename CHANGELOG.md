@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-12-29)
 
 ### Intended behaviour
 - `dockferret accept <target> <rule>`: accept a finding you know is intended. Pinned to the rule, rating, locations and a hash of the whole package (files, links, unreadable entries), so a new version or any change flags it again. Locations are printed with control characters removed. Strict rules need `--i-know`; `unread` can't be accepted. Asks in a real terminal; the hooks ask the user before an agent runs it or touches `~/.dockferret` or `DOCKFERRET_HOME`. `--list` and `--undo` too. SARIF marks accepted results as suppressed.
