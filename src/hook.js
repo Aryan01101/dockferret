@@ -147,12 +147,15 @@ const RANK = { 'low risk': 0, 'check before installing': 1, 'review first': 2 }
 
 // Accepting a finding, or touching DockFerret's own folder or settings, is the user's decision: always asked.
 // Several readings, any match asks: as written, without quotes and backslashes (`'acc'ept`, `.dock\ferret`), and with
-// backslashes as slashes (Windows paths). Line continuations are joined; anything between the name and "accept" counts.
-const ACCEPTING = /\bdockferret\b[\s\S]{0,200}\baccept|\bcli\.js\b[\s\S]{0,200}\baccept|\.dockferret|DOCKFERRET_HOME|accepted\.json/i
-const readings = c => { c = c.replace(/\\\r?\n/g, ''); return [c, c.replace(/["'`\\]/g, ''), c.replace(/["'`]/g, '').replace(/\\/g, '/')] }
+// backslashes as slashes (Windows paths), each with and without line continuations joined. "accept" anywhere after the name
+// counts, with no distance limit (two linear searches, no backtracking).
+const TOUCHES = /\.dockferret|DOCKFERRET_HOME|accepted\.json/i
+const NAME = /\b(dockferret|cli\.js)\b/i
+const readings = c => [c, c.replace(/\\\r?\n/g, '')].flatMap(x => [x, x.replace(/["'`\\]/g, ''), x.replace(/["'`]/g, '').replace(/\\/g, '/')])
+const accepting = c => { const i = c.search(NAME); return TOUCHES.test(c) || (i !== -1 && /\baccept/i.test(c.slice(i))) }
 
 export function decide(command) {
-  if (readings(command).some(c => ACCEPTING.test(c))) return { level: 2, text: 'DockFerret: accepting a finding is the user\'s decision. Ask the user to run it in their own terminal' }
+  if (readings(command).some(accepting)) return { level: 2, text: 'DockFerret: accepting a finding is the user\'s decision. Ask the user to run it in their own terminal' }
   const ok = command.match(OK)
   if (ok && useApproval(ok[1] ?? ok[2], command.slice(0, ok.index) + command.slice(ok.index + ok[0].length))) return { level: 0, text: '' }
   const targets = installTargets(command)
