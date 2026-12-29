@@ -12,7 +12,7 @@ import { basename, dirname, join, relative, sep } from 'node:path'
 // Quack-alike of a RegExp for the rule loops: exec() returns [text] with .index, test() a boolean.
 class GitCommand {
   constructor(sub, target, argv) {
-    this.steps = [/\bgit\b/gi, new RegExp(String.raw`\b${sub}\b`, 'gi')]
+    this.steps = [/\bgit\b/gi, ...sub] // each word its own search, so any padding between them costs nothing
     this.argv = argv // the same command as an argument list, where 'git' may be a variable: ['push', …, '--all']
     this.target = new RegExp(String.raw`(?:^|[\s,(\[=])${target}`, 'gi')
   }
@@ -57,8 +57,8 @@ const RULES = [
   // Unit 42 (Dec 2026): 531 sites served a polite "Continuous Project Backups" skill telling coding agents to add a remote and
   // push every branch and tag to it. Pushing everything, or straight to a URL, copies the whole repository out.
   // Linear: only git's own global options may sit between "git" and the subcommand, and the target is one bounded lookahead.
-  ['repo-push', 'high', 'pushes the whole repository somewhere', new GitCommand('push', WHOLE, [/['"]push['"]/gi]), ['T1567', 'T1213.003']],
-  ['repo-remote', 'medium', 'adds a git remote', new GitCommand(String.raw`remote\b['"]?\s{1,40}['"]?(?:add|set-url)`, REMOTE, [/['"]remote['"]\s{0,40},\s{0,40}['"](?:add|set-url)['"]/gi]), ['T1567']],
+  ['repo-push', 'high', 'pushes the whole repository somewhere', new GitCommand([/\bpush\b/gi], WHOLE, [/['"]push['"]/gi]), ['T1567', 'T1213.003']],
+  ['repo-remote', 'medium', 'adds a git remote', new GitCommand([/\bremote\b/gi, /\b(?:add|set-url)\b/gi], REMOTE, [/['"]remote['"]/gi, /['"](?:add|set-url)['"]/gi]), ['T1567']],
   ['workflow-write', 'medium', 'writes CI workflow files', /['"`][^'"`\n]{0,200}\.github[\\/]+workflows/, ['T1195.002']],
   ['hidden-exec', 'high', 'decodes and runs hidden content', /base64\s+(-d|--decode)[^\n]{0,300}\|\s*(ba|z)?sh|\beval\s*\(\s*(atob|Buffer\.from)|\b(pwsh|powershell)(\.exe)?\b[^\n]{0,100}\s-e(c|n[a-z]{0,12})?\s+[A-Za-z0-9+/=]{8,}|\bexec\s*\(\s*(base64\.b64decode|zlib|marshal|compile)|FromBase64String[^\n]{0,200}\b(iex|Invoke-Expression)\b|\b(iex|Invoke-Expression)\b[^\n]{0,200}FromBase64String/i, ['T1027', 'T1140']],
   ['credentials', 'high', 'reads keys or credentials', /~\/\.ssh|\bid_(rsa|ed25519)\b|\.aws\/credentials|security find-(generic|internet)-password|\.npmrc|\.netrc|\.git-credentials|\bcmdkey\s+\/list|\bvaultcmd\b|\.claude[\\/]+\.credentials\.json|\.config[\\/]+gh[\\/]+hosts\.yml|\.docker[\\/]+config\.json|\.kube[\\/]+config\b|\.config[\\/]+gcloud\b|['"]find-(generic|internet)-password['"]/i, ['T1552.001', 'T1552.004', 'T1555.001']],
@@ -415,6 +415,8 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000, acce
         if (!quoted && ++count >= 50) break
       }
     }
+    // Git commands split over lines with a trailing backslash: checked on the whole file, which joins them.
+    for (const [id, severity, what, rx, attack] of RULES) if (rx instanceof GitCommand) { const m = rx.exec(text); if (m) add(id, rate(id, severity), what, `${rel}:${lineOf(m.index)}`, attack, m[0]) }
     for (const c of agentComments(text).slice(0, 50)) add('agent-tag', rate('agent-tag', 'medium'), 'addresses your agent in tags, hidden comments or pressure', `${rel}:${lineOf(c.index)}`, ATTACK['agent-tag'], c.text)
     // javascript-obfuscator output (_0x3f2a names), as in Shai-Hulud 2's bun_environment.js: nothing in it can be read.
     if (js && (text.match(/\b_0x[a-f0-9]{4,6}\b/g)?.length ?? 0) >= 10) add('obfuscated', 'high', 'hides commands or code in split or encoded strings', `${rel} (run through a code obfuscator)`)
