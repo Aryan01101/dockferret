@@ -30,7 +30,11 @@ const HELP = `dockferret ${version}: try it in a sandbox before it touches your 
 
 const dash = process.argv.indexOf('--')
 const argv = process.argv.slice(2, dash === -1 ? undefined : dash)
-const command = dash === -1 ? '' : process.argv.slice(dash + 1).join(' ')
+// One argument is a shell line, passed as is. Several are already split by the user's shell, so each is quoted again for the
+// sandbox's sh; otherwise `-- sh -c 'a; b'` loses its quotes.
+const quote = a => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replaceAll("'", `'\\''`)}'`)
+const rest = dash === -1 ? [] : process.argv.slice(dash + 1)
+const command = rest.length > 1 ? rest.map(quote).join(' ') : (rest[0] ?? '')
 
 try {
   const { values, positionals } = parseArgs({
