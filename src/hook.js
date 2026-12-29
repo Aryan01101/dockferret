@@ -145,11 +145,12 @@ function check(target) {
 
 const RANK = { 'low risk': 0, 'check before installing': 1, 'review first': 2 }
 
-// Accepting a finding, or editing the list of accepted ones, is the user's decision: always asked.
-const ACCEPTING = /\bdockferret\b[^\n;&|]{0,200}\saccept\b|\bcli\.js\s+accept\b|accepted\.json/
+// Accepting a finding, or touching DockFerret's own folder or settings, is the user's decision: always asked.
+// Read after dropping quotes and backslashes, so `dockferret 'acc'ept` or `.dock\ferret` don't slip past.
+const ACCEPTING = /\bdockferret\b[^\n;&|]{0,200}\saccept|\bcli\.js\s+accept|\.dockferret|DOCKFERRET_HOME|accepted\.json/i
 
 export function decide(command) {
-  if (ACCEPTING.test(command)) return { level: 2, text: 'DockFerret: accepting a finding is the user\'s decision. Ask the user to run it in their own terminal' }
+  if (ACCEPTING.test(command.replace(/["'`\\]/g, ''))) return { level: 2, text: 'DockFerret: accepting a finding is the user\'s decision. Ask the user to run it in their own terminal' }
   const ok = command.match(OK)
   if (ok && useApproval(ok[1] ?? ok[2], command.slice(0, ok.index) + command.slice(ok.index + ok[0].length))) return { level: 0, text: '' }
   const targets = installTargets(command)

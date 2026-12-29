@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util'
 
 import { FORMATS, render } from './export.js'
 import { formatRun, runSandboxed } from './sandbox.js'
-import { ACCEPTED, STRICT, loadAccepted, resolveTarget, scanDir } from './scan.js'
+import { ACCEPTED, STRICT, loadAccepted, printable, resolveTarget, scanDir } from './scan.js'
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const HELP = `dockferret ${version}: try it in a sandbox before it touches your machine
@@ -78,7 +78,7 @@ async function accept(target, rule, { list, undo, 'i-know': iKnow }) {
     rmSync(join(dirname(ACCEPTED), 'cache.json'), { force: true }) // the install hook's cached verdicts
   }
   if (list || !target) {
-    console.log(all.length ? all.map(a => `${a.target}${a.version ? `@${a.version}` : ''}  ${a.id}  (${a.severity}, accepted ${a.at.slice(0, 10)})`).join('\n') : 'Nothing accepted yet.')
+    console.log(all.length ? all.map(a => printable(`${a.target}${a.version ? `@${a.version}` : ''}  ${a.id}  (${a.severity}, accepted ${String(a.at).slice(0, 10)})`)).join('\n') : 'Nothing accepted yet.')
     return
   }
   if (!rule) throw new Error('name the rule to accept, for example: dockferret accept <target> exec')
@@ -100,7 +100,7 @@ async function accept(target, rule, { list, undo, 'i-know': iKnow }) {
   } finally { cleanup() }
   if (STRICT.has(rule) && !iKnow) throw new Error(`"${rule}" is how real attacks work, so it is never accepted by default. Read every location first, then add --i-know.`)
   console.log(`${f.severity} · ${f.what}${f.purpose ? ` (${f.purpose})` : ''}`)
-  for (const w of f.where.slice(0, 10)) console.log(`  ${w}`)
+  for (const w of f.where.slice(0, 10)) console.log(`  ${printable(w)}`)
   if (f.where.length > 10) console.log(`  …and ${f.where.length - 10} more (dockferret check ${target} --json lists them)`)
   console.log('\nThis accepts only this exact code. A new version, a changed file or a new location will flag it again.')
   const rl = createInterface({ input: process.stdin, output: process.stdout })

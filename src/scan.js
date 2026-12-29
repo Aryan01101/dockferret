@@ -1,7 +1,7 @@
 // Static check: what an agent skill, plugin, MCP server or npm package can do, with file:line evidence.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative, sep } from 'node:path'
 
@@ -134,27 +134,20 @@ function purposeNote(id, purpose) {
   return words.every(Boolean) ? `expected: it says "${words.join('", "')}"` : 'not explained by what it says it does'
 }
 const sha = x => createHash('sha256').update(x).digest('hex')
-// Pins a finding to the code behind it: its rule, rating and locations, plus the content of every file it points at.
-// A location that names no file (a count, a combination) pins the whole package instead, so nothing can change unseen.
-function fingerprinter(dir, plain) {
-  const rels = new Map(plain.map(f => [relative(dir, f.p), f.p]))
-  const hashes = new Map()
-  const hashOf = r => { if (!hashes.has(r)) hashes.set(r, sha(readFileSync(rels.get(r)))); return hashes.get(r) }
+// Pins a finding to one exact copy of the package: its rule, rating and locations, plus a hash of every file, link
+// target and unreadable entry the scan walked. Any change anywhere (a new version, an edited README) asks again.
+function fingerprinter(dir, all) {
   let tree
-  return f => {
-    const files = new Set()
-    let loose = false
-    // Every file a location could name is hashed: a file called "a.js (x).js" must not pass for a.js.
-    for (const w of f.where) {
-      const s = w.replace(/^both in /, '')
-      const named = [...rels.keys()].filter(p => s === p || s.startsWith(p + ':') || s.startsWith(p + ' ('))
-      if (named.length) for (const p of named) files.add(p); else loose = true
-    }
-    const parts = [f.id, f.severity, ...f.where, ...[...files].sort().map(r => `${r}\0${hashOf(r)}`)]
-    if (loose || !files.size) parts.push(tree ??= sha([...rels.keys()].sort().map(r => `${r}\0${hashOf(r)}`).join('\n')))
-    return sha(parts.join('\n'))
+  const entry = f => {
+    const r = relative(dir, f.p)
+    if (f.link) { try { return `${r}\0link\0${readlinkSync(f.p)}` } catch { return `${r}\0link` } }
+    if (f.bad) return `${r}\0unreadable`
+    try { return `${r}\0${sha(readFileSync(f.p))}` } catch { return `${r}\0unreadable` }
   }
+  return f => sha([f.id, f.severity, ...f.where, tree ??= sha(all.map(entry).sort().join('\n'))].join('\n'))
 }
+// Control and invisible characters in file names or matched text could redraw the terminal around a prompt.
+export const printable = s => String(s).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(STRIP, '')
 const ATTACK = {
   'install-script': ['T1195.002', 'T1059.007'], unread: ['T1027.001'], deps: ['T1195.001'], blob: ['T1027'],
   'exfil-shape': ['T1041', 'T1020'], 'home-write': ['T1546.004'], obfuscated: ['T1027', 'T1140'], 'invisible-text': ['AML.T0051', 'T1027'], 'auto-run': ['T1546'], 'mcp-launch': ['T1059'], symlink: [],
@@ -404,7 +397,7 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000, acce
   try { skill = readFileSync(join(dir, 'SKILL.md'), 'utf8').match(/^description:\s*(.{0,500})$/m)?.[1] } catch {}
   // Its own words first, its name last: a name like desktop-commander says less than "terminal operations".
   const purpose = [pkg?.description, skill, ...(Array.isArray(pkg?.keywords) ? pkg.keywords : []), pkg?.name].filter(x => typeof x === 'string').join(' ')
-  const fingerprint = fingerprinter(dir, plain)
+  const fingerprint = fingerprinter(dir, all)
   const ok = new Set(accepted.map(a => `${a.id}\0${a.fp}`))
   const ids = new Set(accepted.map(a => a.id))
   for (const f of findings) {
@@ -513,12 +506,12 @@ export function scanText(raw, max = 2_000_000) {
 const DOT = { high: '●', medium: '◐', info: '○' }
 
 export function formatReport(name, source, r) {
-  const out = [`dockferret · ${name}  (${r.kinds.join(', ')} · ${source} · ${r.files} ${r.files === 1 ? 'file' : 'files'})`, `Verdict: ${r.verdict}${r.accepted ? ` (${r.accepted} accepted by you, see ✓)` : ''}`, '']
+  const out = [`dockferret · ${printable(name)}  (${r.kinds.join(', ')} · ${printable(source)} · ${r.files} ${r.files === 1 ? 'file' : 'files'})`, `Verdict: ${r.verdict}${r.accepted ? ` (${r.accepted} accepted by you, see ✓)` : ''}`, '']
   if (!r.findings.length) out.push('No risky capabilities found in the source.')
   for (const f of r.findings) {
     out.push(`${f.accepted ? '✓' : DOT[f.severity]} ${f.severity.padEnd(6)} ${f.what}${f.accepted ? '  · accepted by you for this exact code' : ''}`)
     if (f.purpose) out.push(`           (${f.purpose})`)
-    for (const w of f.where.slice(0, 3)) out.push(`           ${w}`)
+    for (const w of f.where.slice(0, 3)) out.push(`           ${printable(w)}`)
     if (f.where.length > 3) out.push(`           …and ${f.where.length - 3} more`)
   }
   out.push('', 'This is a static read of the source. Run it in the sandbox to see what it actually does: dockferret run <target> -- <command>')

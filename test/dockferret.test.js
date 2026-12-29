@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, platform, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -324,6 +324,17 @@ test('what a tool says it does explains a finding but never changes its rating',
   assert.equal(sh.findings.find(f => f.id === 'credentials').purpose, undefined, 'key files are never "expected"')
   const weather = scanDir(fixture({ 'package.json': '{"name":"weather","description":"Forecasts"}', 'a.js': "require('child_process').execSync(c)\n" }), { accepted: [] })
   assert.equal(weather.findings.find(f => f.id === 'exec').purpose, 'not explained by what it says it does')
+})
+
+test('an acceptance is tied to the whole package, links included', () => {
+  const dir = fixture({ 'a.js': "require('child_process').execSync(c)\n", 'b.json': '{}' })
+  const fp = scanDir(dir, { accepted: [], fingerprints: true }).findings.find(f => f.id === 'exec').fingerprint
+  const ok = () => scanDir(dir, { accepted: [{ id: 'exec', fp }] }).findings.find(f => f.id === 'exec').accepted
+  assert.equal(ok(), true)
+  writeFileSync(join(dir, 'b.json'), '{"hooks":1}')
+  assert.equal(ok(), undefined, 'a change in a file the finding does not name')
+  writeFileSync(join(dir, 'b.json'), '{}')
+  if (platform() !== 'win32') { symlinkSync('/etc/hosts', join(dir, 'l')); assert.equal(ok(), undefined, 'a new link') }
 })
 
 test('a file named to look like another cannot ride on its accepted fingerprint', () => {
