@@ -1,0 +1,14 @@
+name: Keep-alive
+# Pings the site's health check, which reads the signup database, so the free Supabase project never pauses.
+# A second daily ping next to the Vercel cron; GitHub emails on a failed run, so a paused database shows up the same day.
+on:
+  schedule:
+    - cron: '30 21 * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: curl -fsS --retry 3 --retry-delay 30 --retry-all-errors https://dockferret.vercel.app/api/health
