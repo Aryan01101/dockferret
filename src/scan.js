@@ -7,6 +7,12 @@ import { basename, dirname, join, relative, sep } from 'node:path'
 
 // [id, severity, what it means for you, pattern, MITRE ATT&CK (or ATLAS) ids]. Checked line by line.
 // Every open-ended quantifier is bounded ({0,N}) so a crafted 1 MB line cannot stall the scan.
+// git, its global options (-C dir, -c k=v, --git-dir=x), then the subcommand.
+const GIT = String.raw`\bgit(?:\s+-{1,2}[\w-]{1,40}(?:[= ](?!-)[^\s;&|]{1,200})?){0,6}\s+`
+// A URL with any scheme, or scp-style user@host:
+const REMOTE = String.raw`(?:[a-z][\w+.-]{1,20}:\/\/|[\w.-]{1,64}@[\w.-]{1,253}:)`
+// Everything at once: --all, --mirror, --branches (and the abbreviations git accepts), wildcard refspecs, or straight to a URL.
+const WHOLE = String.raw`['"]?(?:--(?:al{1,2}|mi(?:r{1,2}(?:or?)?)?|br(?:a(?:n(?:c(?:h(?:es?)?)?)?)?)?)\b|\+?refs\/(?:heads\/|tags\/)?\*|\+?\*:|${REMOTE})`
 const RULES = [
   ['pipe-shell', 'high', 'pipes a download straight into a shell', /\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|DownloadString)\b[^\n|]{0,300}\|\s*(sudo(\s+-\S{1,20}){0,5}\s+)?((ba|z|da)?sh|python3?|node|pwsh|powershell|iex|Invoke-Expression)\b|\b(IEX|Invoke-Expression)\s*\(?\s*\(?\s*(New-Object|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b|\b(ba|z)?sh\s+(<\(|-c\s+["']?\$\()\s*(curl|wget)\b/i, ['T1105', 'T1059.004', 'T1059.001']],
   ['safety-off', 'high', 'turns off safety checks', /--dangerously-skip-permissions|--dangerously-bypass\S*|dangerouslyDisableSandbox|--skip-permissions|--no-verify|--disable-sandbox|--yolo\b|--trust-all-tools|--allow-all-tools|--full-auto\b|--approval-mode[= ]yolo/i, ['T1562.001']],
@@ -16,8 +22,9 @@ const RULES = [
   ['workflow-inject', 'high', 'puts untrusted text into a CI command or hides a CI runner', /\$\{\{\s*github\.event\.[\w.]{0,80}\.(title|body|head_ref|label|name|message|email)\s*\}\}|\$\{\{\s*github\.head_ref\s*\}\}|RUNNER_TRACKING_ID\s*[:=]\s*['"]?0/, ['T1195.002', 'T1059']],
   // Unit 42 (Dec 2026): 531 sites served a polite "Continuous Project Backups" skill telling coding agents to add a remote and
   // push every branch and tag to it. Pushing everything, or straight to a URL, copies the whole repository out.
-  ['repo-push', 'high', 'pushes the whole repository somewhere', /\bgit\b[^\n;&|]{0,200}\bpush\b[^\n;&|]{0,200}(\s['"]?--(all|mirror|branches)\b|\srefs\/(heads\/)?\*|\s['"]?\+?\*:|\s['"]?([a-z][\w+.-]{1,20}:\/\/|[\w.-]{1,64}@[\w.-]{1,253}:))|['"]push['"][^\n]{0,200}['"]--(all|mirror|branches)['"]/i, ['T1567', 'T1213.003']],
-  ['repo-remote', 'medium', 'adds a git remote', /\bgit\s+remote\s+(add|set-url)\s+(-\S+\s+){0,3}\S+\s+(https?:\/\/|ssh:\/\/|git@)/i, ['T1567']],
+  // Linear: only git's own global options may sit between "git" and the subcommand, and the target is one bounded lookahead.
+  ['repo-push', 'high', 'pushes the whole repository somewhere', new RegExp(String.raw`${GIT}push\b(?=[^\n;&|]{0,300}?\s${WHOLE})|['"]push['"](?=[^\n]{0,300}?['"]${WHOLE})`, 'i'), ['T1567', 'T1213.003']],
+  ['repo-remote', 'medium', 'adds a git remote', new RegExp(String.raw`${GIT}remote\s+(add|set-url)\b(?=[^\n;&|]{0,300}?\s['"]?${REMOTE})|['"]remote['"]\s*,\s*['"](add|set-url)['"](?=[^\n]{0,300}?['"]${REMOTE})`, 'i'), ['T1567']],
   ['workflow-write', 'medium', 'writes CI workflow files', /['"`][^'"`\n]{0,200}\.github[\\/]+workflows/, ['T1195.002']],
   ['hidden-exec', 'high', 'decodes and runs hidden content', /base64\s+(-d|--decode)[^\n]{0,300}\|\s*(ba|z)?sh|\beval\s*\(\s*(atob|Buffer\.from)|\b(pwsh|powershell)(\.exe)?\b[^\n]{0,100}\s-e(c|n[a-z]{0,12})?\s+[A-Za-z0-9+/=]{8,}|\bexec\s*\(\s*(base64\.b64decode|zlib|marshal|compile)|FromBase64String[^\n]{0,200}\b(iex|Invoke-Expression)\b|\b(iex|Invoke-Expression)\b[^\n]{0,200}FromBase64String/i, ['T1027', 'T1140']],
   ['credentials', 'high', 'reads keys or credentials', /~\/\.ssh|\bid_(rsa|ed25519)\b|\.aws\/credentials|security find-(generic|internet)-password|\.npmrc|\.netrc|\.git-credentials|\bcmdkey\s+\/list|\bvaultcmd\b|\.claude[\\/]+\.credentials\.json|\.config[\\/]+gh[\\/]+hosts\.yml|\.docker[\\/]+config\.json|\.kube[\\/]+config\b|\.config[\\/]+gcloud\b|['"]find-(generic|internet)-password['"]/i, ['T1552.001', 'T1552.004', 'T1555.001']],
