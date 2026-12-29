@@ -15,6 +15,9 @@ class GitCommand {
     this.steps = [/\bgit\b/gi, ...sub] // each word its own search, so any padding between them costs nothing
     this.argv = argv // the same command as an argument list, where 'git' may be a variable: ['push', …, '--all']
     this.target = new RegExp(String.raw`(?:^|[\s,(\[=])${target}`, 'gi')
+    // For the joined reading: a previous line can glue onto the command (`# note\` + `git …` reads `# notegit …`), so no
+    // word boundary is required before each word there.
+    this.loose = [this.steps, this.argv].map(l => l?.map(x => new RegExp(x.source.replace(/^\\b/, ''), 'gi')))
   }
   find(line, steps, target) {
     let pos = 0, start = -1
@@ -38,15 +41,15 @@ class GitCommand {
     const cuts = [] // [offset in the joined text, characters removed so far]
     let removed = 0
     const joined = text.replace(/\\\r?\n/g, (m, i) => { removed += m.length; cuts.push([i - removed + m.length, removed]); return '' })
-    const m = this.scan(joined)
+    const m = this.scan(joined, this.loose)
     if (m) m.index += cuts.filter(([at]) => at <= m.index).at(-1)?.[1] ?? 0
     return m
   }
-  scan(src) {
+  scan(src, [steps, argv] = [this.steps, this.argv]) {
     for (let at = 0; at <= src.length;) {
       const nl = src.indexOf('\n', at), end = nl === -1 ? src.length : nl
       const line = src.slice(at, end)
-      const hit = this.find(line, this.steps, this.target) ?? (this.argv && this.find(line, this.argv, this.target))
+      const hit = this.find(line, steps, this.target) ?? (argv && this.find(line, argv, this.target))
       if (hit) return Object.assign([line.slice(hit.start, hit.end).slice(0, 200)], { index: at + hit.start })
       at = end + 1
     }
