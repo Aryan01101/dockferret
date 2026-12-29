@@ -146,8 +146,8 @@ function fingerprinter(dir, plain) {
     let loose = false
     // Every file a location could name is hashed: a file called "a.js (x).js" must not pass for a.js.
     for (const w of f.where) {
-      const s = w.replace(/^both in /, "")
-      const named = [...rels.keys()].filter(p => s === p || s.startsWith(p + ":") || s.startsWith(p + " ("))
+      const s = w.replace(/^both in /, '')
+      const named = [...rels.keys()].filter(p => s === p || s.startsWith(p + ':') || s.startsWith(p + ' ('))
       if (named.length) for (const p of named) files.add(p); else loose = true
     }
     const parts = [f.id, f.severity, ...f.where, ...[...files].sort().map(r => `${r}\0${hashOf(r)}`)]
