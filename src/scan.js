@@ -7,8 +7,10 @@ import { basename, dirname, join, relative, sep } from 'node:path'
 
 // [id, severity, what it means for you, pattern, MITRE ATT&CK (or ATLAS) ids]. Checked line by line.
 // Every open-ended quantifier is bounded ({0,N}) so a crafted 1 MB line cannot stall the scan.
-// git, its global options (-C dir, -c k=v, --git-dir=x), then the subcommand.
-const GIT = String.raw`\bgit(?:\s+-{1,2}[\w-]{1,40}(?:[= ](?!-)[^\s;&|]{1,200})?){0,6}\s+`
+// git (or git.exe, maybe quoted), its global options (-C dir, -c k="a b", --git-dir=x), then the subcommand, maybe quoted.
+// A value is unquoted runs separated by quoted strings, each bounded, so there is only one way to split it (no backtracking blowup).
+const OPT_VALUE = String.raw`(?:[^\s;&|'"]{0,200}(?:"[^"\n]{0,200}"|'[^'\n]{0,200}')){0,4}[^\s;&|'"]{0,200}`
+const GIT = String.raw`\bgit(?:\.exe)?['"]?(?:\s+['"]?-{1,2}[\w-]{1,40}(?:(?:=|\s+)(?!-)${OPT_VALUE})?['"]?){0,12}\s+['"]?`
 // A URL with any scheme, or scp-style user@host:
 const REMOTE = String.raw`(?:[a-z][\w+.-]{1,20}:\/\/|[\w.-]{1,64}@[\w.-]{1,253}:)`
 // Everything at once: --all, --mirror, --branches (and the abbreviations git accepts), wildcard refspecs, or straight to a URL.
@@ -23,8 +25,8 @@ const RULES = [
   // Unit 42 (Dec 2026): 531 sites served a polite "Continuous Project Backups" skill telling coding agents to add a remote and
   // push every branch and tag to it. Pushing everything, or straight to a URL, copies the whole repository out.
   // Linear: only git's own global options may sit between "git" and the subcommand, and the target is one bounded lookahead.
-  ['repo-push', 'high', 'pushes the whole repository somewhere', new RegExp(String.raw`${GIT}push\b(?=[^\n;&|]{0,300}?\s${WHOLE})|['"]push['"](?=[^\n]{0,300}?['"]${WHOLE})`, 'i'), ['T1567', 'T1213.003']],
-  ['repo-remote', 'medium', 'adds a git remote', new RegExp(String.raw`${GIT}remote\s+(add|set-url)\b(?=[^\n;&|]{0,300}?\s['"]?${REMOTE})|['"]remote['"]\s*,\s*['"](add|set-url)['"](?=[^\n]{0,300}?['"]${REMOTE})`, 'i'), ['T1567']],
+  ['repo-push', 'high', 'pushes the whole repository somewhere', new RegExp(String.raw`${GIT}push\b['"]?(?=[^\n;&|]{0,300}?\s${WHOLE})|['"]push['"](?=[^\n]{0,300}?['"]${WHOLE})`, 'i'), ['T1567', 'T1213.003']],
+  ['repo-remote', 'medium', 'adds a git remote', new RegExp(String.raw`${GIT}remote\b['"]?\s+['"]?(add|set-url)\b(?=[^\n;&|]{0,300}?\s['"]?${REMOTE})|['"]remote['"]\s*,\s*['"](add|set-url)['"](?=[^\n]{0,300}?['"]${REMOTE})`, 'i'), ['T1567']],
   ['workflow-write', 'medium', 'writes CI workflow files', /['"`][^'"`\n]{0,200}\.github[\\/]+workflows/, ['T1195.002']],
   ['hidden-exec', 'high', 'decodes and runs hidden content', /base64\s+(-d|--decode)[^\n]{0,300}\|\s*(ba|z)?sh|\beval\s*\(\s*(atob|Buffer\.from)|\b(pwsh|powershell)(\.exe)?\b[^\n]{0,100}\s-e(c|n[a-z]{0,12})?\s+[A-Za-z0-9+/=]{8,}|\bexec\s*\(\s*(base64\.b64decode|zlib|marshal|compile)|FromBase64String[^\n]{0,200}\b(iex|Invoke-Expression)\b|\b(iex|Invoke-Expression)\b[^\n]{0,200}FromBase64String/i, ['T1027', 'T1140']],
   ['credentials', 'high', 'reads keys or credentials', /~\/\.ssh|\bid_(rsa|ed25519)\b|\.aws\/credentials|security find-(generic|internet)-password|\.npmrc|\.netrc|\.git-credentials|\bcmdkey\s+\/list|\bvaultcmd\b|\.claude[\\/]+\.credentials\.json|\.config[\\/]+gh[\\/]+hosts\.yml|\.docker[\\/]+config\.json|\.kube[\\/]+config\b|\.config[\\/]+gcloud\b|['"]find-(generic|internet)-password['"]/i, ['T1552.001', 'T1552.004', 'T1555.001']],
