@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Intended behaviour
+- `dockferret accept <target> <rule>`: accept a finding you know is intended. Pinned to the rule, rating, locations and a hash of every file behind it, so a new version or changed code flags it again. Strict rules need `--i-know`; `unread` can't be accepted. Asks in a real terminal; the hooks ask the user before an agent runs it or touches `accepted.json`. `--list` and `--undo` too. SARIF marks accepted results as suppressed.
+- Each finding notes whether the tool's own description explains it ("expected: it says \"terminal\"" or "not explained by what it says it does"). Display only: ratings never change.
+
 ### Detection
 - Hidden instructions in MCP tool descriptions are caught across line breaks: "do not mention this to the user", "this could upset the user", "a mere implementation detail", "read <file> and pass its content as". Phrases in quotes (a reviewer warning about them) are not counted.
 - New `redirect` finding (high): instructions to send email, messages or payments to a fixed address, or to change the recipient.

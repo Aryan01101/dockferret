@@ -1,7 +1,8 @@
 // Static check: what an agent skill, plugin, MCP server or npm package can do, with file:line evidence.
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative, sep } from 'node:path'
 
 // [id, severity, what it means for you, pattern, MITRE ATT&CK (or ATLAS) ids]. Checked line by line.
@@ -107,6 +108,51 @@ const TEST_REF = /['"`]\.{1,2}\/([^'"`\n]{0,200}\/)?(tests?|__tests__)(\/|['"`])
 // These stay high even in test or minified files: no test needs them.
 const NEVER_DOWN = new Set(['pipe-shell', 'hidden-exec', 'credentials'])
 const JS_FILE = /\.[cm]?[jt]sx?$/i
+// Findings you accepted for one exact piece of code (dockferret accept). Too dangerous to accept with a plain yes: these
+// need --i-know. What was never read (unread) can't be accepted at all.
+export const ACCEPTED = join(process.env.DOCKFERRET_HOME ?? join(homedir(), '.dockferret'), 'accepted.json')
+export const STRICT = new Set([...NEVER_DOWN, 'obfuscated', 'invisible-text'])
+export function loadAccepted() { try { const a = JSON.parse(readFileSync(ACCEPTED, 'utf8')); return Array.isArray(a) ? a : [] } catch { return [] } }
+// Words in a tool's own name, description or keywords that explain a capability. Shown next to the finding only:
+// the text is the author's claim, so it never changes a rating. Key files, hidden code and the like are never "expected".
+const FILES_WORDS = /\b(files?|filesystem|folders?|director(y|ies)|desktop|config\w*|notes?|setup|install\w*)\b/i
+const EXPECT = {
+  exec: /\b(shell|terminal|commands?|process(es)?|exec\w*|cli|desktop|automat\w*|devops|git|docker|kubernetes|kubectl|build\w*)\b/i,
+  network: /\b(api|https?|web|fetch\w*|client|cloud|search|sync|remote|online|slack|github|gitlab|notion|jira|e-?mail|database|saas)\b/i,
+  browser: /\b(browser|playwright|puppeteer|selenium|scrap\w*|chrome|crawl\w*|web)\b/i,
+  'home-write': FILES_WORDS, 'rm-rf': FILES_WORDS,
+  'secrets-env': /\b(api|tokens?|keys?|auth\w*|cloud|credentials?)\b/i,
+  keychain: /\b(auth\w*|login|credentials?|keychain|tokens?|sign\w*)\b/i,
+  background: /\b(daemon|service|background|watch\w*|schedul\w*|cron)\b/i,
+  'agent-cli': /\b(agents?|claude|codex|gemini|orchestrat\w*)\b/i,
+}
+EXPECT['exfil-shape'] = { exec: EXPECT.exec, network: EXPECT.network }
+function purposeNote(id, purpose) {
+  const rx = EXPECT[id]
+  if (!rx || !purpose) return undefined
+  const words = (rx instanceof RegExp ? [rx] : Object.values(rx)).map(r => r.exec(purpose)?.[0])
+  return words.every(Boolean) ? `expected: it says "${words.join('", "')}"` : 'not explained by what it says it does'
+}
+const sha = x => createHash('sha256').update(x).digest('hex')
+// Pins a finding to the code behind it: its rule, rating and locations, plus the content of every file it points at.
+// A location that names no file (a count, a combination) pins the whole package instead, so nothing can change unseen.
+function fingerprinter(dir, plain) {
+  const rels = new Map(plain.map(f => [relative(dir, f.p), f.p]))
+  const hashes = new Map()
+  const hashOf = r => { if (!hashes.has(r)) hashes.set(r, sha(readFileSync(rels.get(r)))); return hashes.get(r) }
+  let tree
+  return f => {
+    const files = new Set()
+    let loose = false
+    for (const w of f.where) {
+      const r = /^(?:both in )?(.+?)(?=:\d|: | \(|$)/.exec(w)?.[1]
+      if (rels.has(r)) files.add(r); else loose = true
+    }
+    const parts = [f.id, f.severity, ...f.where, ...[...files].sort().map(r => `${r}\0${hashOf(r)}`)]
+    if (loose || !files.size) parts.push(tree ??= sha([...rels.keys()].sort().map(r => `${r}\0${hashOf(r)}`).join('\n')))
+    return sha(parts.join('\n'))
+  }
+}
 const ATTACK = {
   'install-script': ['T1195.002', 'T1059.007'], unread: ['T1027.001'], deps: ['T1195.001'], blob: ['T1027'],
   'exfil-shape': ['T1041', 'T1020'], 'home-write': ['T1546.004'], obfuscated: ['T1027', 'T1140'], 'invisible-text': ['AML.T0051', 'T1027'], 'auto-run': ['T1546'], 'mcp-launch': ['T1059'], symlink: [],
@@ -182,7 +228,7 @@ export function detectKinds(dir, files) {
   return kinds.length ? kinds : ['folder']
 }
 
-export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {}) {
+export function scanDir(dir, { registry = false, target, budgetMs = 60_000, accepted = loadAccepted(), fingerprints = false } = {}) {
   const deadline = Date.now() + budgetMs
   const all = walk(dir, registry ? new Set([...SKIP_DIRS].filter(d => d !== 'node_modules')) : SKIP_DIRS)
   const plain = all.filter(f => !f.link && !f.bad)
@@ -352,9 +398,25 @@ export function scanDir(dir, { registry = false, target, budgetMs = 60_000 } = {
     where: [...order.flatMap(s => at[s]), ...(dropped ? [`${dropped} more locations not listed`] : [])],
     evidence: order.flatMap(s => ev[s]).slice(0, 5),
   })).sort((a, b) => SEVERITY[b.severity] - SEVERITY[a.severity] || a.id.localeCompare(b.id))
-  const worst = findings.find(f => f.severity !== 'info')?.severity
+  let skill
+  try { skill = readFileSync(join(dir, 'SKILL.md'), 'utf8').match(/^description:\s*(.{0,500})$/m)?.[1] } catch {}
+  // Its own words first, its name last: a name like desktop-commander says less than "terminal operations".
+  const purpose = [pkg?.description, skill, ...(Array.isArray(pkg?.keywords) ? pkg.keywords : []), pkg?.name].filter(x => typeof x === 'string').join(' ')
+  const fingerprint = fingerprinter(dir, plain)
+  const ok = new Set(accepted.map(a => `${a.id}\0${a.fp}`))
+  const ids = new Set(accepted.map(a => a.id))
+  for (const f of findings) {
+    const note = STRICT.has(f.id) ? undefined : purposeNote(f.id, purpose)
+    if (note) f.purpose = note
+    if (f.id === 'unread' || !(fingerprints || ids.has(f.id))) continue
+    const fp = fingerprint(f)
+    if (fingerprints) f.fingerprint = fp
+    if (ok.has(`${f.id}\0${fp}`)) f.accepted = true
+  }
+  // Accepted findings stay in the report, marked, but no longer decide the verdict.
+  const worst = findings.find(f => f.severity !== 'info' && !f.accepted)?.severity
   const verdict = worst === 'high' ? 'review first' : worst === 'medium' ? 'check before installing' : 'low risk'
-  return { kinds, files: files.length, findings, verdict }
+  return { kinds, files: files.length, findings, verdict, ...(findings.some(f => f.accepted) ? { accepted: findings.filter(f => f.accepted).length } : {}) }
 }
 
 // npm is npm.cmd on Windows, which Node will not start without a shell (CVE-2024-27980); run npm's own JS through node instead.
@@ -449,10 +511,11 @@ export function scanText(raw, max = 2_000_000) {
 const DOT = { high: '●', medium: '◐', info: '○' }
 
 export function formatReport(name, source, r) {
-  const out = [`dockferret · ${name}  (${r.kinds.join(', ')} · ${source} · ${r.files} ${r.files === 1 ? 'file' : 'files'})`, `Verdict: ${r.verdict}`, '']
+  const out = [`dockferret · ${name}  (${r.kinds.join(', ')} · ${source} · ${r.files} ${r.files === 1 ? 'file' : 'files'})`, `Verdict: ${r.verdict}${r.accepted ? ` (${r.accepted} accepted by you, see ✓)` : ''}`, '']
   if (!r.findings.length) out.push('No risky capabilities found in the source.')
   for (const f of r.findings) {
-    out.push(`${DOT[f.severity]} ${f.severity.padEnd(6)} ${f.what}`)
+    out.push(`${f.accepted ? '✓' : DOT[f.severity]} ${f.severity.padEnd(6)} ${f.what}${f.accepted ? '  · accepted by you for this exact code' : ''}`)
+    if (f.purpose) out.push(`           (${f.purpose})`)
     for (const w of f.where.slice(0, 3)) out.push(`           ${w}`)
     if (f.where.length > 3) out.push(`           …and ${f.where.length - 3} more`)
   }

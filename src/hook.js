@@ -136,7 +136,7 @@ function check(target) {
   const { dir, registry, cleanup } = resolveTarget(target)
   try {
     const { verdict, findings } = scanDir(dir, { registry, target })
-    const r = { verdict, findings: findings.filter(f => f.severity !== 'info').map(f => `${f.what} (${f.where[0]})`) }
+    const r = { verdict, findings: findings.filter(f => f.severity !== 'info' && !f.accepted).map(f => `${f.what} (${f.where[0]})`) }
     cache[target] = { at: Date.now(), r }
     writeJson(CACHE, cache)
     return r
@@ -145,7 +145,11 @@ function check(target) {
 
 const RANK = { 'low risk': 0, 'check before installing': 1, 'review first': 2 }
 
+// Accepting a finding, or editing the list of accepted ones, is the user's decision: always asked.
+const ACCEPTING = /\bdockferret\b[^\n;&|]{0,200}\saccept\b|\bcli\.js\s+accept\b|accepted\.json/
+
 export function decide(command) {
+  if (ACCEPTING.test(command)) return { level: 2, text: 'DockFerret: accepting a finding is the user\'s decision. Ask the user to run it in their own terminal' }
   const ok = command.match(OK)
   if (ok && useApproval(ok[1] ?? ok[2], command.slice(0, ok.index) + command.slice(ok.index + ok[0].length))) return { level: 0, text: '' }
   const targets = installTargets(command)

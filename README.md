@@ -25,6 +25,8 @@ Verdict: review first
 ```
 dockferret check <target> [--format f]                            static report, with file:line evidence
 dockferret run <target> [--net] [--timeout s] [--json] -- <command>  run it against a sandboxed copy
+dockferret accept <target> <rule> [--i-know]                     accept one finding you know is intended, for this exact code
+dockferret accept --list | <target> <rule> --undo
 dockferret mcp                                                    MCP connector for any agent
 dockferret setup [--yes] [--uninstall]                             connect every agent on this machine
 ```
@@ -34,6 +36,13 @@ dockferret setup [--yes] [--uninstall]                             connect every
 `--format` is `text` (default), `json` (same as `--json`), `sarif` (SARIF 2.1.0, for GitHub code scanning and CI dashboards), `sigma` (SIEM rules for the run-time behaviour found) or `yara` (file-matching rules built from the evidence). Findings carry MITRE ATT&CK ids (ATLAS for prompt injection) where one fits.
 
 `run` stops the command after `--timeout` seconds (1 to 3600, default 60). `run --json` prints the result as JSON.
+
+### When the risky thing is the whole point
+
+A shell tool has to run commands; a browser tool has to drive a browser. DockFerret can't tell from code whether that's the feature or the attack (postmark-mcp sent email for months as intended, then one version added a hidden copy to the attacker), so it never lowers a rating because a tool says it's meant to. Two things help instead:
+
+- **What it says it does.** Next to each finding, the report says whether the tool's own description explains it: `(expected: it says "terminal")` or `(not explained by what it says it does)`. That's a hint for you, never a lower rating, and key files, hidden code and the like are never "expected".
+- **`dockferret accept`.** You read a finding and decide it's intended. DockFerret pins your yes to the rule, its rating, every location and a hash of every file behind it. Next time it's marked ✓ and no longer decides the verdict. A new version, a changed file or a new location flags it again at full strength. Piping downloads into a shell, hidden code, key files and invisible text need `--i-know`; files that were never read can't be accepted. It asks in your own terminal, and the hooks ask you before an agent runs it.
 
 Exit codes: 0 ok, 1 error (or the command failed or timed out, for `run`), 2 "review first" for `check`, or something was blocked or left running for `run`.
 
@@ -129,7 +138,8 @@ It recognises Agent Skills (`SKILL.md`, read by 27+ agents), Claude Code plugins
 - On macOS, a sandboxed process that leaves its process group, moves out of the sandbox folder and closes every file there can outlive `run` unreported. It stays sandboxed (no network, no home folder, no writes outside).
 - The automatic checks let a command through when the target can't be fetched or checked, with a note to the agent and you, so an agent is never stuck.
 - Results are cached for 24 hours by target name, so a new release within that day reuses the old result.
-- Hooks guard against an agent that is misled, not one set on getting around them: anything with your shell can also edit hook settings, the cache or the approval file (`~/.dockferret`).
+- Hooks guard against an agent that is misled, not one set on getting around them: anything with your shell can also edit hook settings, the cache, the approval file or the accepted list (`~/.dockferret`).
+- The "expected" note matches words in the tool's own description, which its author wrote. Treat it as their claim, not ours.
 - Prompt injection is checked by pattern. Someone who words an attack in a way no rule expects can get past it; the planned checks below look at what a tool can do instead of how its text is worded. The output check runs in Claude Code only for now.
 - It is a second opinion, not a guarantee. Read the evidence lines.
 

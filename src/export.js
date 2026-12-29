@@ -41,6 +41,7 @@ export function toSarif(r) {
     const loc = location(w)
     return {
       ruleId: f.id, ruleIndex, level: LEVEL[f.severity], message: { text: `${f.what}: ${w}` },
+      ...(f.accepted && { suppressions: [{ kind: 'external', justification: 'accepted with dockferret accept for this exact code' }] }),
       ...(loc && { locations: [{ physicalLocation: { artifactLocation: { uri: encodeURI(loc.file.replace(/\\/g, '/')) }, ...(loc.line && { region: { startLine: loc.line } }) } }] }),
     }
   }))
