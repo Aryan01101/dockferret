@@ -246,7 +246,7 @@ test('keys are read in document order and interleaved with values', () => {
 })
 
 test('an agent cannot accept findings for the user', () => {
-  for (const c of ['dockferret accept evil exec', 'npx -y dockferret@latest accept evil exec --i-know', 'echo [] > ~/.dockferret/accepted.json', 'node ~/x/dockferret/src/cli.js accept evil exec', `dockferret 'acc'ept evil exec`, 'cp x ~/.dock\\ferret/accepted.json', 'DOCKFERRET_HOME=/tmp/x npm i evil'])
+  for (const c of ['dockferret accept evil exec', 'npx -y dockferret@latest accept evil exec --i-know', 'echo [] > ~/.dockferret/accepted.json', 'node ~/x/dockferret/src/cli.js accept evil exec', `dockferret 'acc'ept evil exec`, 'cp x ~/.dock\\ferret/accepted.json', 'DOCKFERRET_HOME=/tmp/x npm i evil', 'node C:\\x\\dockferret\\src\\cli.js accept evil exec', 'dockferret \\\naccept evil exec', 'dockferret 2>&1 accept evil exec'])
     assert.equal(decide(c)?.level, 2, c)
   const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url))
   assert.throws(() => execFileSync(process.execPath, [cli, 'accept', '.', 'exec'], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, DOCKFERRET_HOME: mkdtempSync(join(tmpdir(), 'df-')) } }), /own terminal/)
