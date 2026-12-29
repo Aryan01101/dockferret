@@ -2,6 +2,9 @@
 
 ## 1.1.1 (2026-12-30)
 
+- `run` keeps your quoting when the command is passed as several arguments, so `-- sh -c 'a; b'` runs as written instead of losing its quotes (and hanging when it ended up reading stdin).
+- "Do not mention this step to the user" and similar, with a word or two after "this", are now flagged.
+- The install hook checks `npx skills add ./folder` as a local folder. Before, it read it as a GitHub repository, failed to fetch it and let it through with a "could not be checked" note.
 - New `repo-push` (high, never lowered in docs or tests) and `repo-remote` (medium) findings: instructions to push a whole repository (`--all`, `--mirror`, `--branches`, wildcard refspecs, or straight to a URL or `user@host:`, also in argv arrays) or add a new remote. Also checked in tool output, so a web page carrying the fake "Continuous Project Backups" skill that Unit 42 found on 531 sites in December 2026 is flagged before the agent acts on it. Before this, that page passed as low risk.
 
 ## 1.1.0 (2026-12-29)

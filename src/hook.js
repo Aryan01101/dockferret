@@ -4,7 +4,7 @@
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { resolveTarget, scanDir, scanText } from './scan.js'
@@ -16,6 +16,8 @@ const OK = /^\s*DOCKFERRET_OK=([a-f0-9]{8})\s+|\s+#\s*DOCKFERRET_OK=([a-f0-9]{8}
 // Targets we cannot check yet; decide() reports them instead of letting them pass quietly.
 const UNCHECKED = /^(pypi|plugin|registry):/
 
+// A folder on this machine, as `skills add` reads it. `./name` would otherwise pass for a GitHub owner/repo.
+const LOCAL = /^(\.\.?($|[\\/])|[\\/]|~|[A-Za-z]:[\\/])/
 const unquote = x => x.replace(/^[("'`]+|[)"'`]+$/g, '')
 const slash = x => x.replace(/\\/g, '/')
 // positional words, skipping flags and the values of flags that take one
@@ -53,7 +55,8 @@ function fromWords(w, out, cwd = '') {
     const pkgs = rest.flatMap((x, i) => /^(-p|--package)$/.test(x) ? [rest[i + 1]] : x.startsWith('--package=') ? [x.slice(10)] : []).filter(Boolean)
     if (/^skills(@|$)/.test(pkg ?? '') && rest.includes('add')) {
       const t = positional(rest.slice(rest.indexOf('add') + 1))[0]
-      if (t) out.push(/^[\w.-]+\/[\w.-]+$/.test(t) ? `github.com/${t}` : t)
+      if (t && LOCAL.test(t)) out.push(!cwd || /^([\\/]|~|[A-Za-z]:)/.test(t) ? t : `${LOCAL.test(cwd) ? cwd : `./${cwd}`}/${t}`)
+      else if (t) out.push(/^[\w.-]+\/[\w.-]+$/.test(t) ? `github.com/${t}` : t)
     } else if (pkgs.length) out.push(...pkgs)
     else if (pkg) out.push(pkg)
   } else if (/^(npm|pnpm|yarn|bun)$/.test(a) && /^(i|install|add)$/.test(b)) {
@@ -128,9 +131,12 @@ function useApproval(code, command) {
   return true
 }
 
-function check(target) {
+function check(target, base) {
   if (UNCHECKED.test(target)) throw new Error(target.startsWith('pypi:') ? 'Python packages are not checked yet' : 'not checked yet')
-  const cache = readJson(CACHE)
+  // Local folders are read fresh every time: the same relative path is a different folder elsewhere, and files change.
+  const local = LOCAL.test(target)
+  if (local) target = resolve(base ?? process.cwd(), target.replace(/^~(?=$|[\\/])/, homedir()))
+  const cache = local ? {} : readJson(CACHE)
   const hit = cache[target]
   if (hit && Date.now() - hit.at < DAY) return hit.r
   const { dir, registry, cleanup } = resolveTarget(target)
@@ -138,7 +144,7 @@ function check(target) {
     const { verdict, findings } = scanDir(dir, { registry, target })
     const r = { verdict, findings: findings.filter(f => f.severity !== 'info' && !f.accepted).map(f => `${f.what} (${f.where[0]})`) }
     cache[target] = { at: Date.now(), r }
-    writeJson(CACHE, cache)
+    if (!local) writeJson(CACHE, cache)
     return r
   } finally { cleanup() }
 }
@@ -154,7 +160,7 @@ const NAME = /\b(dockferret|cli\.js)\b/i
 const readings = c => [c, c.replace(/\\\r?\n/g, '')].flatMap(x => [x, x.replace(/["'`\\]/g, ''), x.replace(/["'`]/g, '').replace(/\\/g, '/')])
 const accepting = c => { const i = c.search(NAME); return TOUCHES.test(c) || (i !== -1 && /\baccept/i.test(c.slice(i))) }
 
-export function decide(command) {
+export function decide(command, base) {
   if (readings(command).some(accepting)) return { level: 2, text: 'DockFerret: accepting a finding is the user\'s decision. Ask the user to run it in their own terminal' }
   const ok = command.match(OK)
   if (ok && useApproval(ok[1] ?? ok[2], command.slice(0, ok.index) + command.slice(ok.index + ok[0].length))) return { level: 0, text: '' }
@@ -164,7 +170,7 @@ export function decide(command) {
   const lines = []
   for (const t of targets) {
     try {
-      const r = check(t)
+      const r = check(t, base)
       level = Math.max(level, RANK[r.verdict])
       lines.push(`${t}: ${r.verdict}${r.findings.length ? ` — ${r.findings.slice(0, 4).join('; ')}` : ''}`)
     } catch (e) {
@@ -244,7 +250,7 @@ async function main() {
     return process.stdout.write(JSON.stringify(out))
   }
   const command = e.tool_input?.command ?? e.command ?? ''
-  const d = command ? decide(command) : null
+  const d = command ? decide(command, e.cwd) : null
   if (d?.level === 2 && (agent === 'codex' || agent === 'gemini')) d.code = approvalCode(command)
   // Nothing to say: Cursor and Gemini expect an explicit allow, the others take silence.
   const answer = d ? respond(agent, d) : respond(agent, { level: 0, text: '' })
