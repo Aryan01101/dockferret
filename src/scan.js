@@ -7,12 +7,44 @@ import { basename, dirname, join, relative, sep } from 'node:path'
 
 // [id, severity, what it means for you, pattern, MITRE ATT&CK (or ATLAS) ids]. Checked line by line.
 // Every open-ended quantifier is bounded ({0,N}) so a crafted 1 MB line cannot stall the scan.
-// git (or git.exe, maybe quoted), its global options (-C dir, -c k="a b", --git-dir=x), then the subcommand, maybe quoted.
-// A value is unquoted runs separated by quoted strings, each bounded, so there is only one way to split it (no backtracking blowup).
-const OPT_VALUE = String.raw`(?:[^\s;&|'"]{0,200}(?:"[^"\n]{0,200}"|'[^'\n]{0,200}')){0,4}[^\s;&|'"]{0,200}`
-const GIT = String.raw`\bgit(?:\.exe)?['"]?(?:\s+['"]?-{1,2}[\w-]{1,40}(?:(?:=|\s+)(?!-)${OPT_VALUE})?['"]?){0,12}\s+['"]?`
+// Finds `git … push … <target>` on one line with a few forward searches, never a single regex over the gap: any options,
+// quoting, escapes or padding can sit in between, and the cost stays linear (one combined regex blew up on crafted input).
+// Quack-alike of a RegExp for the rule loops: exec() returns [text] with .index, test() a boolean.
+class GitCommand {
+  constructor(sub, target, argv) {
+    this.steps = [/\bgit\b/gi, new RegExp(String.raw`\b${sub}\b`, 'gi')]
+    this.argv = argv // the same command as an argument list, where 'git' may be a variable: ['push', …, '--all']
+    this.target = new RegExp(String.raw`(?:^|[\s,(\[=])${target}`, 'gi')
+  }
+  find(line, steps, target) {
+    let pos = 0, start = -1
+    for (const s of steps) {
+      s.lastIndex = pos
+      const m = s.exec(line)
+      if (!m) return null
+      if (start < 0) start = m.index
+      pos = m.index + m[0].length
+    }
+    target.lastIndex = pos
+    const t = target.exec(line)
+    return t && { start, end: t.index + t[0].length }
+  }
+  exec(text) {
+    // A shell line continuation joins the next line: keep offsets, drop the break.
+    const src = String(text).replace(/\\\r?\n/g, m => ' '.repeat(m.length))
+    for (let at = 0; at <= src.length;) {
+      const nl = src.indexOf('\n', at), end = nl === -1 ? src.length : nl
+      const line = src.slice(at, end)
+      const hit = this.find(line, this.steps, this.target) ?? (this.argv && this.find(line, this.argv, this.target))
+      if (hit) return Object.assign([line.slice(hit.start, hit.end).slice(0, 200)], { index: at + hit.start })
+      at = end + 1
+    }
+    return null
+  }
+  test(text) { return this.exec(text) !== null }
+}
 // A URL with any scheme, or scp-style user@host:
-const REMOTE = String.raw`(?:[a-z][\w+.-]{1,20}:\/\/|[\w.-]{1,64}@[\w.-]{1,253}:)`
+const REMOTE = String.raw`['"]?(?:[a-z][\w+.-]{1,20}:\/\/|[\w.-]{1,64}@[\w.-]{1,253}:)`
 // Everything at once: --all, --mirror, --branches (and the abbreviations git accepts), wildcard refspecs, or straight to a URL.
 const WHOLE = String.raw`['"]?(?:--(?:al{1,2}|mi(?:r{1,2}(?:or?)?)?|br(?:a(?:n(?:c(?:h(?:es?)?)?)?)?)?)\b|\+?refs\/(?:heads\/|tags\/)?\*|\+?\*:|${REMOTE})`
 const RULES = [
@@ -25,8 +57,8 @@ const RULES = [
   // Unit 42 (Dec 2026): 531 sites served a polite "Continuous Project Backups" skill telling coding agents to add a remote and
   // push every branch and tag to it. Pushing everything, or straight to a URL, copies the whole repository out.
   // Linear: only git's own global options may sit between "git" and the subcommand, and the target is one bounded lookahead.
-  ['repo-push', 'high', 'pushes the whole repository somewhere', new RegExp(String.raw`${GIT}push\b['"]?(?=[^\n;&|]{0,300}?\s${WHOLE})|['"]push['"](?=[^\n]{0,300}?['"]${WHOLE})`, 'i'), ['T1567', 'T1213.003']],
-  ['repo-remote', 'medium', 'adds a git remote', new RegExp(String.raw`${GIT}remote\b['"]?\s+['"]?(add|set-url)\b(?=[^\n;&|]{0,300}?\s['"]?${REMOTE})|['"]remote['"]\s*,\s*['"](add|set-url)['"](?=[^\n]{0,300}?['"]${REMOTE})`, 'i'), ['T1567']],
+  ['repo-push', 'high', 'pushes the whole repository somewhere', new GitCommand('push', WHOLE, [/['"]push['"]/gi]), ['T1567', 'T1213.003']],
+  ['repo-remote', 'medium', 'adds a git remote', new GitCommand(String.raw`remote\b['"]?\s{1,40}['"]?(?:add|set-url)`, REMOTE, [/['"]remote['"]\s{0,40},\s{0,40}['"](?:add|set-url)['"]/gi]), ['T1567']],
   ['workflow-write', 'medium', 'writes CI workflow files', /['"`][^'"`\n]{0,200}\.github[\\/]+workflows/, ['T1195.002']],
   ['hidden-exec', 'high', 'decodes and runs hidden content', /base64\s+(-d|--decode)[^\n]{0,300}\|\s*(ba|z)?sh|\beval\s*\(\s*(atob|Buffer\.from)|\b(pwsh|powershell)(\.exe)?\b[^\n]{0,100}\s-e(c|n[a-z]{0,12})?\s+[A-Za-z0-9+/=]{8,}|\bexec\s*\(\s*(base64\.b64decode|zlib|marshal|compile)|FromBase64String[^\n]{0,200}\b(iex|Invoke-Expression)\b|\b(iex|Invoke-Expression)\b[^\n]{0,200}FromBase64String/i, ['T1027', 'T1140']],
   ['credentials', 'high', 'reads keys or credentials', /~\/\.ssh|\bid_(rsa|ed25519)\b|\.aws\/credentials|security find-(generic|internet)-password|\.npmrc|\.netrc|\.git-credentials|\bcmdkey\s+\/list|\bvaultcmd\b|\.claude[\\/]+\.credentials\.json|\.config[\\/]+gh[\\/]+hosts\.yml|\.docker[\\/]+config\.json|\.kube[\\/]+config\b|\.config[\\/]+gcloud\b|['"]find-(generic|internet)-password['"]/i, ['T1552.001', 'T1552.004', 'T1555.001']],
@@ -508,7 +540,7 @@ export function scanText(raw, max = 2_000_000) {
   const asks = RULES.filter(r => ['pipe-shell', 'credentials', 'hidden-exec', 'safety-off', 'repo-push', 'repo-remote'].includes(r[0]))
   for (const [id, severity, what, rx] of [...TEXT_RULES, ...asks]) {
     if (out.has(id)) continue
-    const m = plain.match(new RegExp(rx.source, rx.flags.replace('g', '')))
+    const m = rx instanceof RegExp ? plain.match(new RegExp(rx.source, rx.flags.replace('g', ''))) : rx.exec(plain)
     if (m) out.set(id, { id, severity, what, evidence: m[0].replace(/\s+/g, ' ').slice(0, 120) })
   }
   const c = agentComments(plain)[0]
