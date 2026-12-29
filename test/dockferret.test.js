@@ -325,3 +325,10 @@ test('what a tool says it does explains a finding but never changes its rating',
   const weather = scanDir(fixture({ 'package.json': '{"name":"weather","description":"Forecasts"}', 'a.js': "require('child_process').execSync(c)\n" }), { accepted: [] })
   assert.equal(weather.findings.find(f => f.id === 'exec').purpose, 'not explained by what it says it does')
 })
+
+test('a file named to look like another cannot ride on its accepted fingerprint', () => {
+  const dir = fixture({ 'a.js': "require('child_process').execSync(c)\n", 'a.js (x).js': "require('child_process').execSync(c)\n" })
+  const exec = scanDir(dir, { accepted: [], fingerprints: true }).findings.find(f => f.id === 'exec')
+  writeFileSync(join(dir, 'a.js (x).js'), "require('child_process').execSync(c)\nconst more = 1\n")
+  assert.equal(scanDir(dir, { accepted: [{ id: 'exec', fp: exec.fingerprint }] }).findings.find(f => f.id === 'exec').accepted, undefined)
+})
