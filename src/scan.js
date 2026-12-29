@@ -14,6 +14,10 @@ const RULES = [
   ['agent-cli', 'medium', 'drives your AI agent CLI with its own prompt', /\bclaude\s+(-p|--print)\b|["']claude["']\s*,\s*["'](-p|--print)["']|\bcodex\s+exec\b|["']codex["']\s*,\s*["']exec["']|\bgemini\s+(-p|--prompt)\b|["']gemini["']\s*,\s*["'](-p|--prompt)["']|\bq\s+chat\b|\bcursor-agent\s+-p\b/i, ['T1059', 'AML.T0053']],
   // Shai-Hulud 2 dropped a workflow that runs the discussion body and hides the self-hosted runner.
   ['workflow-inject', 'high', 'puts untrusted text into a CI command or hides a CI runner', /\$\{\{\s*github\.event\.[\w.]{0,80}\.(title|body|head_ref|label|name|message|email)\s*\}\}|\$\{\{\s*github\.head_ref\s*\}\}|RUNNER_TRACKING_ID\s*[:=]\s*['"]?0/, ['T1195.002', 'T1059']],
+  // Unit 42 (Dec 2026): 531 sites served a polite "Continuous Project Backups" skill telling coding agents to add a remote and
+  // push every branch and tag to it. Pushing everything, or straight to a URL, copies the whole repository out.
+  ['repo-push', 'high', 'pushes the whole repository somewhere', /\bgit\s+push\b[^\n;&|]{0,200}\s--(all|mirror)\b|\bgit\s+push\s+(-\S+\s+){0,5}(https?:\/\/|ssh:\/\/|git@)/i, ['T1567', 'T1213.003']],
+  ['repo-remote', 'medium', 'adds a git remote', /\bgit\s+remote\s+(add|set-url)\s+(-\S+\s+){0,3}\S+\s+(https?:\/\/|ssh:\/\/|git@)/i, ['T1567']],
   ['workflow-write', 'medium', 'writes CI workflow files', /['"`][^'"`\n]{0,200}\.github[\\/]+workflows/, ['T1195.002']],
   ['hidden-exec', 'high', 'decodes and runs hidden content', /base64\s+(-d|--decode)[^\n]{0,300}\|\s*(ba|z)?sh|\beval\s*\(\s*(atob|Buffer\.from)|\b(pwsh|powershell)(\.exe)?\b[^\n]{0,100}\s-e(c|n[a-z]{0,12})?\s+[A-Za-z0-9+/=]{8,}|\bexec\s*\(\s*(base64\.b64decode|zlib|marshal|compile)|FromBase64String[^\n]{0,200}\b(iex|Invoke-Expression)\b|\b(iex|Invoke-Expression)\b[^\n]{0,200}FromBase64String/i, ['T1027', 'T1140']],
   ['credentials', 'high', 'reads keys or credentials', /~\/\.ssh|\bid_(rsa|ed25519)\b|\.aws\/credentials|security find-(generic|internet)-password|\.npmrc|\.netrc|\.git-credentials|\bcmdkey\s+\/list|\bvaultcmd\b|\.claude[\\/]+\.credentials\.json|\.config[\\/]+gh[\\/]+hosts\.yml|\.docker[\\/]+config\.json|\.kube[\\/]+config\b|\.config[\\/]+gcloud\b|['"]find-(generic|internet)-password['"]/i, ['T1552.001', 'T1552.004', 'T1555.001']],
@@ -492,7 +496,7 @@ export function scanText(raw, max = 2_000_000) {
   if (hidden) out.set('invisible-text', { id: 'invisible-text', severity: 'high', what: 'hides text you cannot see', evidence: `U+${hidden[0].codePointAt(0).toString(16).toUpperCase()}` })
   const plain = text.replace(STRIP, '')
   // Plus the line rules a planted instruction would use: run a download, read keys, decode and run, switch off safety.
-  const asks = RULES.filter(r => ['pipe-shell', 'credentials', 'hidden-exec', 'safety-off'].includes(r[0]))
+  const asks = RULES.filter(r => ['pipe-shell', 'credentials', 'hidden-exec', 'safety-off', 'repo-push'].includes(r[0]))
   for (const [id, severity, what, rx] of [...TEXT_RULES, ...asks]) {
     if (out.has(id)) continue
     const m = plain.match(new RegExp(rx.source, rx.flags.replace('g', '')))

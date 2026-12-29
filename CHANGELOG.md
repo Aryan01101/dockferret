@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New `repo-push` (high) and `repo-remote` (medium) findings: instructions to push a whole repository (`--all`, `--mirror`, or straight to a URL) or add a new remote. Also checked in tool output, so a web page carrying the fake "Continuous Project Backups" skill that Unit 42 found on 531 sites in December 2026 is flagged before the agent acts on it. Before this, that page passed as low risk.
+
 ## 1.1.0 (2026-12-29)
 
 ### Intended behaviour
