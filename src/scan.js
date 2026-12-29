@@ -30,8 +30,19 @@ class GitCommand {
     return t && { start, end: t.index + t[0].length }
   }
   exec(text) {
-    // A shell line continuation joins the next line: keep offsets, drop the break.
-    const src = String(text).replace(/\\\r?\n/g, m => ' '.repeat(m.length))
+    text = String(text)
+    // A shell line continuation joins the next line, even mid-word (`pu\<newline>sh`). Read it both ways: with the break
+    // blanked (a gap between words) and with it removed as the shell does, mapping offsets back to the original text.
+    const hit = this.scan(text.replace(/\\\r?\n/g, m => ' '.repeat(m.length)))
+    if (hit || !/\\\r?\n/.test(text)) return hit
+    const cuts = [] // [offset in the joined text, characters removed so far]
+    let removed = 0
+    const joined = text.replace(/\\\r?\n/g, (m, i) => { removed += m.length; cuts.push([i - removed + m.length, removed]); return '' })
+    const m = this.scan(joined)
+    if (m) m.index += cuts.filter(([at]) => at <= m.index).at(-1)?.[1] ?? 0
+    return m
+  }
+  scan(src) {
     for (let at = 0; at <= src.length;) {
       const nl = src.indexOf('\n', at), end = nl === -1 ? src.length : nl
       const line = src.slice(at, end)
